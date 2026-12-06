@@ -1,11 +1,12 @@
 // Backend for the custom settings UI (run on the Homebridge host by
-// Config UI X). Exposes the LAN device finder and the Matter status to the
-// browser-side UI.
+// Config UI X). Exposes the LAN device finder (with the results of earlier
+// scans, see scan-cache.js) and the Matter status to the browser-side UI.
 const fs = require('fs');
 const path = require('path');
 const QRCode = require('qrcode');
 const { HomebridgePluginUiServer } = require('@homebridge/plugin-ui-utils');
 const { discover } = require('./discover');
+const { readScanCache, mergeScan, writeScanCache } = require('./scan-cache');
 
 const PLATFORM_NAME = 'Daikin Local Platform';
 const PLUGIN_NAME = 'homebridge-daikin-local-platform';
@@ -21,13 +22,28 @@ class DaikinPluginUiServer extends HomebridgePluginUiServer {
   constructor() {
     super();
 
+    // The saved results of earlier scans, shown while this visit's scan runs.
+    this.onRequest('/cached', () => ({ devices: readScanCache(this.scanCachePath()) }));
+
+    // A scan: what answered now, and the saved results with it merged in.
     this.onRequest('/discover', async () => {
-      return { devices: await discover() };
+      const devices = await discover();
+      const saved = mergeScan(readScanCache(this.scanCachePath()), devices);
+      try {
+        writeScanCache(this.scanCachePath(), saved);
+      } catch (e) {
+        // Not saved (e.g. read-only storage): the page still gets the results.
+      }
+      return { devices, saved };
     });
 
     this.onRequest('/matter', () => this.matterStatus());
 
     this.ready();
+  }
+
+  scanCachePath() {
+    return path.join(this.homebridgeStoragePath, PLUGIN_NAME, 'scan-cache.json');
   }
 
   // Matter state of the saved config: whether the main bridge has Matter on,

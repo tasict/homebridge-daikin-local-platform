@@ -121,7 +121,9 @@
      goes (climateOutdoorSeparate / climateOutdoorHidden) and the Matter
      choice (climateMatter / climateMatterMigration) — there are no
      separate sections for them.
-     The scan runs automatically when the page opens. -->
+     The scan runs automatically when the page opens; until it answers, the
+     list shows what earlier scans found (saved on the host by
+     homebridge-ui/scan-cache.js), so units appear with their names at once. -->
 <div class="card mb-3">
   <div class="card-body py-2">
     <strong>Devices</strong>
@@ -272,7 +274,8 @@
   let nameValue = defaultName;
   let debugValue = false;
   let languageValue = 'en';         // resolved at init: config value, else the Homebridge UI language
-  let lastScan = [];                // devices reported by the last scan
+  let lastScan = [];                // devices reported by this visit's last scan
+  let savedScan = [];               // results of earlier scans, kept on the host (/cached), shown until this visit's scan answers
   let scanDone = false;             // at least one scan finished
 
   const bareIp = (entry) => String(entry).trim().split(':')[0];
@@ -571,7 +574,12 @@
   const scanStatus = document.getElementById('dlpScanStatus');
 
   const configuredIPs = () => deviceRows.map((row) => bareIp(row.value));
-  const scanInfoFor = (entry) => lastScan.find((device) => device.ip === bareIp(entry));
+  // What this visit's scan reported for an entry; the saved results of earlier
+  // scans stand in for it (name, MAC, firmware...) until the scan answers, and
+  // for a unit that did not reply this time. Badges that say whether a unit
+  // replies (no reply, found) only ever come from this visit's scan.
+  const liveInfoFor = (entry) => lastScan.find((device) => device.ip === bareIp(entry));
+  const scanInfoFor = (entry) => liveInfoFor(entry) || savedScan.find((device) => device.ip === bareIp(entry));
 
   // A device typed or discovered anew picks up a leftover key saved for the
   // same address (e.g. the device entry was removed and later re-added).
@@ -1469,7 +1477,7 @@
       if (info && info.cloudOnly) {
         actions.appendChild(cloudOnlyBadge(info));
       }
-      if (!info && scanDone) {
+      if (!liveInfoFor(row.value) && scanDone) {
         actions.appendChild(badge('no reply', 'badge-light bg-light text-dark'));
       }
 
@@ -1486,9 +1494,10 @@
       deviceRowsHost.appendChild(line);
     });
 
-    // Units the scan found but that are not configured yet.
+    // Units the scan found but that are not configured yet — until this
+    // visit's scan answers, those of the saved results.
     const known = configuredIPs();
-    for (const device of lastScan.filter((device) => !known.includes(device.ip))) {
+    for (const device of (scanDone ? lastScan : savedScan).filter((device) => !known.includes(device.ip))) {
       const line = document.createElement('div');
       line.className = 'd-flex align-items-center border-top py-1';
 
@@ -1498,7 +1507,9 @@
       if (device.cloudOnly) {
         actions.appendChild(cloudOnlyBadge(device));
       }
-      actions.appendChild(badge('found', 'badge-info bg-info'));
+      if (scanDone) {
+        actions.appendChild(badge('found', 'badge-info bg-info'));
+      }
 
       const addButton = iconButton('add', 'btn-outline-success', 'Add to configuration');
       addButton.addEventListener('click', () => addDiscovered(device));
@@ -1598,6 +1609,7 @@
     try {
       const result = await homebridge.request('/discover');
       lastScan = result.devices || [];
+      savedScan = result.saved || savedScan;
       scanDone = true;
       scanStatus.textContent = lastScan.length === 0
         ? 'No devices replied'
@@ -1878,15 +1890,24 @@
   languageSelect.value = languageValue;
   debugInput.checked = debugValue;
 
-  try {
-    matterInfo = await homebridge.request('/matter');
-  } catch (e) {
-    // Treat as Matter off.
+  // The saved scan results come with the Matter status, so the list opens
+  // with each unit's name rather than its bare address.
+  const [matterResult, cachedResult] = await Promise.allSettled([
+    homebridge.request('/matter'),
+    homebridge.request('/cached'),
+  ]);
+  if (matterResult.status === 'fulfilled') {
+    matterInfo = matterResult.value;
+  }
+  // Otherwise: treat as Matter off.
+  if (cachedResult.status === 'fulfilled' && cachedResult.value && Array.isArray(cachedResult.value.devices)) {
+    savedScan = cachedResult.value.devices;
   }
   childBridge = config._bridge && typeof config._bridge === 'object' ? config._bridge : null;
   renderDevices();
 
-  // Scan right away so the page opens with live device information.
+  // Scan right away: the saved details shown so far get replaced by live
+  // ones, and units that do not reply get their badge.
   runScan();
 })();
 </script>
