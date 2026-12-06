@@ -74,7 +74,7 @@ Daikin's newest adapter generation cannot be controlled locally at all. This inc
 ## Homebridge setup
 Configure the plugin through the settings UI or directly in the JSON editor.
 
-In the settings UI, the device list scans your local network automatically (UDP broadcast) and shows the Daikin units it finds — one click adds a unit, and for secure BRP072C units (marked 🔒) the edit form opens right away so you can enter the 13-digit key. Note that the scan cannot cross subnets or leave a Docker *bridge* network (use host networking, or enter the IP manually — tick *Secure adapter* in the edit form if such a unit needs a key).
+In the settings UI, the device list scans your local network automatically (UDP broadcast) and shows the Daikin units it finds; while the scan runs, units found before already appear with their names, from the last scan saved on the Homebridge host — one click adds a unit, and for secure BRP072C units (marked 🔒) the edit form opens right away so you can enter the 13-digit key. Note that the scan cannot cross subnets or leave a Docker *bridge* network (use host networking, or enter the IP manually — tick *Secure adapter* in the edit form if such a unit needs a key).
 
 ```json
 {

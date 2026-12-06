@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.3.1 (2026-12-06)
+
+- The plugin settings now open with each unit's name, MAC address and firmware right away, instead of only its IP address until the network scan answers a few seconds later. The scan results are saved on the Homebridge host and shown while the new scan runs, which then updates them; a unit that does not reply keeps its saved details next to its *no reply* badge.
+
 ## 2.3.0 (2026-12-06)
 
 Much of this comes from a review of [pydaikin](https://github.com/fredrike/pydaikin), the library behind Home Assistant's Daikin integration. Version 2.2.1 was tagged but never published; its changes are part of this release.
