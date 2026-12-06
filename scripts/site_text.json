@@ -35,13 +35,13 @@
       ["Power, mode and temperature", "Only the modes your unit supports. Cool-only models whose adapter still reports heating can hide Heat and Auto."],
       ["Fan speed", "Automatic, quiet and five levels, the same steps as the remote."],
       ["Swing", "A swing toggle on the tile. Optional switches control up-and-down and side-to-side swing separately."],
-      ["Humidity and outdoor temperature", "Extra sensors, on units that report those readings."],
+      ["Sensors and special modes", "Humidity and outdoor temperature sensors on units that report them, and optional switches for the unit's special modes, such as Comfort Airflow and Econo."],
       ["Siri, scenes and automations", "Units work like any other Home accessory, so you can ask Siri or cool the bedroom before you get home."],
       ["Names in your language", "Switches and sensors the plugin adds are named in any of 28 languages. Names you change in the Home app are kept."]
     ],
     "matter_h2": "Matter, with your electricity use",
     "beta": "Beta",
-    "matter_p": "Any unit can also be added over Matter. The Home app (iOS 27 or later) reads energy only from Matter accessories, so units whose adapter measures power show up in its Energy view, with live power and a running total.",
+    "matter_p": "Any unit can also be added over Matter. The Home app (iOS 27 or later) reads energy only from Matter accessories, so units whose adapter meters consumption show up in its Energy view, with a running total and, where the adapter measures it, live power.",
     "matter_p2": "The total is built from the unit's own daily and monthly history and kept in Homebridge, so it never goes backwards.",
     "move_h3": "Move an existing setup in three steps",
     "move_p": "Rooms, scenes and automations can't be carried over from HomeKit, so the old and new accessories run side by side while you set things up.",
@@ -56,7 +56,7 @@
     "devs": [
       ["Newer Wi-Fi adapters", "Adapters and built-in Wi-Fi modules with firmware 2.8.0 or later."],
       ["BRP069-era adapters", "The interface the Home Assistant Daikin integration also uses, including built-in Wi-Fi units of the same era."],
-      ["AirBase (BRP15B61)", "Common on Australian ducted systems. Zone control is not available yet."],
+      ["AirBase (BRP15B61) and SkyFi", "Common on Australian ducted systems, with a switch per zone. A SkyFi adapter needs its password."],
       ["Secure BRP072C adapters", "Such as the US BRP072C42. Enter the 13-digit key printed on the adapter's sticker."]
     ],
     "cloud_h3": "Not supported: cloud-only units",
@@ -117,13 +117,13 @@
       ["開關、模式與溫度", "只顯示這台冷氣支援的模式。單冷機型若 Wi-Fi 模組仍回報暖氣，可以隱藏暖氣和自動。"],
       ["風速", "自動、靜音和五段風量，和遙控器一樣。"],
       ["擺風", "冷氣圖塊上有擺風開關。也可以另外加上下、左右擺風各自的開關。"],
-      ["濕度與室外溫度", "有回報這些數值的機型，會多出對應的感應器。"],
+      ["感應器與特殊模式", "有回報濕度、室外溫度的機型會多出對應的感應器；也可以為舒適氣流、節能運轉等機型具備的特殊模式加上開關。"],
       ["Siri、場景與自動化", "冷氣就像其他「家庭」配件，可以請 Siri 開冷氣，或在到家前先讓臥室涼下來。"],
       ["用你的語言命名", "外掛新增的開關和感應器可以用 28 種語言命名。你在「家庭」App 改過的名稱不會被動到。"]
     ],
     "matter_h2": "改用 Matter，連用電量一起看",
     "beta": "Beta",
-    "matter_p": "每台冷氣也可以改用 Matter 加入。「家庭」App（iOS 27 以上）只從 Matter 配件讀取用電資料，因此有電力量測的機型會出現在「能源」畫面，顯示即時功率和累計用電量。",
+    "matter_p": "每台冷氣也可以改用 Matter 加入。「家庭」App（iOS 27 以上）只從 Matter 配件讀取用電資料，因此有用電紀錄的機型會出現在「能源」畫面，顯示累計用電量；轉接器能量測功率的，也會顯示即時功率。",
     "matter_p2": "累計用電量根據冷氣自己的每日與每月紀錄計算，並存在 Homebridge 裡，所以數字不會倒退。",
     "move_h3": "三個步驟搬移現有設定",
     "move_p": "房間、場景和自動化無法從 HomeKit 帶過去，所以搬移期間新舊配件會同時存在，讓你從容地重新設定。",
@@ -138,7 +138,7 @@
     "devs": [
       ["較新的 Wi-Fi 模組", "韌體 2.8.0 以上的外接模組和內建 Wi-Fi。"],
       ["BRP069 世代模組", "也就是 Home Assistant 大金整合所支援的介面，包含同時期的內建 Wi-Fi 機型。"],
-      ["AirBase（BRP15B61）", "常見於澳洲的吊隱式系統。尚未支援分區控制。"],
+      ["AirBase（BRP15B61）與 SkyFi", "常見於澳洲的吊隱式系統，每個分區各有一個開關。SkyFi 轉接器需要輸入它的密碼。"],
       ["加密的 BRP072C 模組", "例如美國的 BRP072C42。輸入模組貼紙上的 13 位數金鑰即可。"]
     ],
     "cloud_h3": "不支援：只能走雲端的機型",
@@ -199,13 +199,13 @@
       ["電源・モード・温度", "そのエアコンが対応するモードだけを表示します。冷房専用機でアダプターが暖房を報告する場合は、暖房と自動を隠せます。"],
       ["風量", "自動、静音、5 段階の風量。リモコンと同じ段階です。"],
       ["スイング", "タイルにスイングのオン／オフ。上下と左右を別々に操作するスイッチも追加できます。"],
-      ["湿度と外気温", "これらの値を報告する機種には、センサーが追加されます。"],
+      ["センサーと特殊運転", "湿度や外気温を報告する機種にはセンサーが追加されます。快適気流やエコノなど、機種が備える特殊運転のスイッチも追加できます。"],
       ["Siri、シーン、オートメーション", "ほかの「ホーム」アクセサリと同じように使えるので、Siri に頼んだり、帰宅前に寝室を冷やしたりできます。"],
       ["名前は好きな言語で", "プラグインが追加するスイッチやセンサーには、28 の言語で名前を付けられます。「ホーム」App で変えた名前はそのまま残ります。"]
     ],
     "matter_h2": "Matter なら、消費電力も",
     "beta": "ベータ",
-    "matter_p": "どのエアコンも Matter で追加できます。「ホーム」App（iOS 27 以降）は電力データを Matter アクセサリからしか読み取らないため、電力を計測できる機種は「エネルギー」画面に現在の消費電力と積算電力量が表示されます。",
+    "matter_p": "どのエアコンも Matter で追加できます。「ホーム」App（iOS 27 以降）は電力データを Matter アクセサリからしか読み取らないため、電力量の記録がある機種は「エネルギー」画面に積算電力量が表示されます。アダプタが電力を計測できる場合は、現在の消費電力も表示されます。",
     "matter_p2": "積算値はエアコン自身の日別・月別の記録から算出して Homebridge に保存するので、数値が減ることはありません。",
     "move_h3": "今の設定を 3 ステップで移行",
     "move_p": "部屋、シーン、オートメーションは HomeKit から引き継げないため、移行中は新旧のアクセサリが並んで動き、落ち着いて設定し直せます。",
@@ -220,7 +220,7 @@
     "devs": [
       ["新しい無線 LAN アダプター", "ファームウェア 2.8.0 以降の外付けアダプターと内蔵無線 LAN。"],
       ["BRP069 世代のアダプター", "Home Assistant のダイキン連携も使うインターフェースです。同世代の内蔵無線 LAN 機種も含みます。"],
-      ["AirBase（BRP15B61）", "オーストラリアのダクト式システムで一般的です。ゾーン制御にはまだ対応していません。"],
+      ["AirBase（BRP15B61）と SkyFi", "オーストラリアのダクト式システムで一般的です。ゾーンごとにスイッチが追加されます。SkyFi アダプタにはパスワードが必要です。"],
       ["セキュアな BRP072C アダプター", "米国の BRP072C42 など。アダプターのシールに印刷された 13 桁のキーを入力します。"]
     ],
     "cloud_h3": "非対応：クラウド専用の機種",

@@ -94,14 +94,14 @@
       <h2 id="h-feat">在「家庭」App 裡能做什麼</h2>
       <p>每台冷氣顯示為一個冷氣配件，只帶它真正有的控制項。</p>
     </div>
-    <ul class="feats"><li><h3>開關、模式與溫度</h3><p>只顯示這台冷氣支援的模式。單冷機型若 Wi-Fi 模組仍回報暖氣，可以隱藏暖氣和自動。</p></li><li><h3>風速</h3><p>自動、靜音和五段風量，和遙控器一樣。</p></li><li><h3>擺風</h3><p>冷氣圖塊上有擺風開關。也可以另外加上下、左右擺風各自的開關。</p></li><li><h3>濕度與室外溫度</h3><p>有回報這些數值的機型，會多出對應的感應器。</p></li><li><h3>Siri、場景與自動化</h3><p>冷氣就像其他「家庭」配件，可以請 Siri 開冷氣，或在到家前先讓臥室涼下來。</p></li><li><h3>用你的語言命名</h3><p>外掛新增的開關和感應器可以用 28 種語言命名。你在「家庭」App 改過的名稱不會被動到。</p></li></ul>
+    <ul class="feats"><li><h3>開關、模式與溫度</h3><p>只顯示這台冷氣支援的模式。單冷機型若 Wi-Fi 模組仍回報暖氣，可以隱藏暖氣和自動。</p></li><li><h3>風速</h3><p>自動、靜音和五段風量，和遙控器一樣。</p></li><li><h3>擺風</h3><p>冷氣圖塊上有擺風開關。也可以另外加上下、左右擺風各自的開關。</p></li><li><h3>感應器與特殊模式</h3><p>有回報濕度、室外溫度的機型會多出對應的感應器；也可以為舒適氣流、節能運轉等機型具備的特殊模式加上開關。</p></li><li><h3>Siri、場景與自動化</h3><p>冷氣就像其他「家庭」配件，可以請 Siri 開冷氣，或在到家前先讓臥室涼下來。</p></li><li><h3>用你的語言命名</h3><p>外掛新增的開關和感應器可以用 28 種語言命名。你在「家庭」App 改過的名稱不會被動到。</p></li></ul>
   </section>
 
   <section class="band" aria-labelledby="h-matter">
     <div class="split">
       <div class="intro">
         <h2 id="h-matter">改用 Matter，連用電量一起看 <span class="chip">Beta</span></h2>
-        <p>每台冷氣也可以改用 Matter 加入。「家庭」App（iOS 27 以上）只從 Matter 配件讀取用電資料，因此有電力量測的機型會出現在「能源」畫面，顯示即時功率和累計用電量。</p>
+        <p>每台冷氣也可以改用 Matter 加入。「家庭」App（iOS 27 以上）只從 Matter 配件讀取用電資料，因此有用電紀錄的機型會出現在「能源」畫面，顯示累計用電量；轉接器能量測功率的，也會顯示即時功率。</p>
         <p>累計用電量根據冷氣自己的每日與每月紀錄計算，並存在 Homebridge 裡，所以數字不會倒退。</p>
       </div>
       <div class="move">
@@ -118,7 +118,7 @@
       <h2 id="h-dev">支援大金可在本機控制的 Wi-Fi 模組</h2>
       <p>外掛會自動偵測每台冷氣使用的通訊協定。你只要輸入 IP 位址，或從網路掃描結果中挑選。</p>
     </div>
-    <dl class="devs"><div><dt>較新的 Wi-Fi 模組</dt><dd>韌體 2.8.0 以上的外接模組和內建 Wi-Fi。</dd></div><div><dt>BRP069 世代模組</dt><dd>也就是 Home Assistant 大金整合所支援的介面，包含同時期的內建 Wi-Fi 機型。</dd></div><div><dt>AirBase（BRP15B61）</dt><dd>常見於澳洲的吊隱式系統。尚未支援分區控制。</dd></div><div><dt>加密的 BRP072C 模組</dt><dd>例如美國的 BRP072C42。輸入模組貼紙上的 13 位數金鑰即可。</dd></div></dl>
+    <dl class="devs"><div><dt>較新的 Wi-Fi 模組</dt><dd>韌體 2.8.0 以上的外接模組和內建 Wi-Fi。</dd></div><div><dt>BRP069 世代模組</dt><dd>也就是 Home Assistant 大金整合所支援的介面，包含同時期的內建 Wi-Fi 機型。</dd></div><div><dt>AirBase（BRP15B61）與 SkyFi</dt><dd>常見於澳洲的吊隱式系統，每個分區各有一個開關。SkyFi 轉接器需要輸入它的密碼。</dd></div><div><dt>加密的 BRP072C 模組</dt><dd>例如美國的 BRP072C42。輸入模組貼紙上的 13 位數金鑰即可。</dd></div></dl>
     <div class="cloud">
       <h3>不支援：只能走雲端的機型</h3>
       <p>大金最新一代的模組完全無法在本機控制，包括歐洲的 BRP069C4x/C8x 和美國 ATMOSPHERA（FTXM-W）的內建 Wi-Fi。它們只能透過大金的雲端操作，任何本機外掛都無法控制。替代方案是 ESP32-Faikin 控制板或紅外線遙控器。 <a href="https://github.com/tasict/homebridge-daikin-local-platform/issues/17">看完整的調查過程</a></p>

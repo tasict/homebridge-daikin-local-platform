@@ -1,9 +1,16 @@
 # Changelog
 
-## 2.2.1 (2026-12-06)
+## 2.3.0 (2026-12-06)
 
-Several of these come from a review of [pydaikin](https://github.com/fredrike/pydaikin), the library behind Home Assistant's Daikin integration.
+Much of this comes from a review of [pydaikin](https://github.com/fredrike/pydaikin), the library behind Home Assistant's Daikin integration. Version 2.2.1 was tagged but never published; its changes are part of this release.
 
+- Added per-device *Feature switches* (edit form, or the new `climateFeatureSwitches` config array; *features* chip): a switch for each special mode the unit has — *Comfort Airflow* and *Econo* on the newer adapters (firmware 2.8.0 and later), *Powerful*, *Econo* and *Streamer* on the older BRP069-style ones — and for the status light of older adapters. The newer adapters report Powerful but refused every attempt to set it over the local network on the units tested, so it gets no switch there. Units with demand control (older BRP069-style adapters) also get a *Power Limit* dimmer that caps the unit's power consumption at the brightness set. Over HomeKit and Matter; switch names follow the plugin's HomeKit name language.
+- Added zone control for ducted systems on AirBase and SkyFi adapters (edit form, or the new `climateZoneSwitches` config array; *zones* chip): a switch per zone, named after the zone, over HomeKit and Matter.
+- Added support for SkyFi adapters (Australian ducted systems; port 2000): enter the adapter's password where a secure adapter's key goes. Support follows pydaikin's and has not been tested on a SkyFi unit yet.
+- Heating/cooling status now follows the unit's compressor where the unit reports it: a unit holding the temperature with its compressor running shows *Cooling* or *Heating* rather than *Idle*, and one whose compressor has stopped shows *Idle*. Newer adapters (firmware 2.8.0 and later) report both on single-split systems; on multi-split systems, and on older adapters, only a stopped compressor counts. Otherwise the room temperature against the target decides, as before.
+- Older BRP069-style adapters that keep a consumption history now report the unit's energy total over Matter, so it appears in the Apple Home Energy view (these adapters measure no live power). The plugin sets such an adapter's clock when it reports it as not set, since the history is dated by it. Homebridge rebuilds the Matter accessory of such a unit once to add the energy reading.
+- Ducted AirBase units whose fan speed cannot be set no longer show a fan control, and units with two fan speeds or without an automatic speed are driven accordingly.
+- A newer adapter that reports the unit's model name now shows it as the model in the accessory details.
 - Fixed: with units on the newer adapters (firmware 2.8.0 and later), a command the unit refused — for example a temperature outside its range — showed as done in the Home app. The plugin now checks the unit's answer, reports such a command as failed and logs it.
 - Fixed: some newer units (e.g. the Urusara X) have no target temperature of their own in Auto mode. Their Auto range showed no valid temperatures over HomeKit and Matter, and changing it seemed to work but did nothing. The range now shows the unit's cooling and heating temperatures, and changing it in Auto reports a failure, with a log line saying why.
 - Units on the older query-string adapters (BRP069, BRP072C, AirBase) that only take whole degrees used to refuse half-degree temperatures such as 23.5° from the Home app. The plugin now sets the next whole degree (24°) instead, notes once in the log that the unit takes whole degrees only, and rounds every later temperature for it right away.

@@ -107,14 +107,14 @@ try {
       <h2 id="h-feat">What you get in the Home app</h2>
       <p>Each unit shows up as one air conditioner, with the controls it actually has.</p>
     </div>
-    <ul class="feats"><li><h3>Power, mode and temperature</h3><p>Only the modes your unit supports. Cool-only models whose adapter still reports heating can hide Heat and Auto.</p></li><li><h3>Fan speed</h3><p>Automatic, quiet and five levels, the same steps as the remote.</p></li><li><h3>Swing</h3><p>A swing toggle on the tile. Optional switches control up-and-down and side-to-side swing separately.</p></li><li><h3>Humidity and outdoor temperature</h3><p>Extra sensors, on units that report those readings.</p></li><li><h3>Siri, scenes and automations</h3><p>Units work like any other Home accessory, so you can ask Siri or cool the bedroom before you get home.</p></li><li><h3>Names in your language</h3><p>Switches and sensors the plugin adds are named in any of 28 languages. Names you change in the Home app are kept.</p></li></ul>
+    <ul class="feats"><li><h3>Power, mode and temperature</h3><p>Only the modes your unit supports. Cool-only models whose adapter still reports heating can hide Heat and Auto.</p></li><li><h3>Fan speed</h3><p>Automatic, quiet and five levels, the same steps as the remote.</p></li><li><h3>Swing</h3><p>A swing toggle on the tile. Optional switches control up-and-down and side-to-side swing separately.</p></li><li><h3>Sensors and special modes</h3><p>Humidity and outdoor temperature sensors on units that report them, and optional switches for the unit&#x27;s special modes, such as Comfort Airflow and Econo.</p></li><li><h3>Siri, scenes and automations</h3><p>Units work like any other Home accessory, so you can ask Siri or cool the bedroom before you get home.</p></li><li><h3>Names in your language</h3><p>Switches and sensors the plugin adds are named in any of 28 languages. Names you change in the Home app are kept.</p></li></ul>
   </section>
 
   <section class="band" aria-labelledby="h-matter">
     <div class="split">
       <div class="intro">
         <h2 id="h-matter">Matter, with your electricity use <span class="chip">Beta</span></h2>
-        <p>Any unit can also be added over Matter. The Home app (iOS 27 or later) reads energy only from Matter accessories, so units whose adapter measures power show up in its Energy view, with live power and a running total.</p>
+        <p>Any unit can also be added over Matter. The Home app (iOS 27 or later) reads energy only from Matter accessories, so units whose adapter meters consumption show up in its Energy view, with a running total and, where the adapter measures it, live power.</p>
         <p>The total is built from the unit&#x27;s own daily and monthly history and kept in Homebridge, so it never goes backwards.</p>
       </div>
       <div class="move">
@@ -131,7 +131,7 @@ try {
       <h2 id="h-dev">Works with Daikin&#x27;s local-control adapters</h2>
       <p>The plugin detects which protocol each unit speaks. You only enter its IP address, or pick it from the network scan.</p>
     </div>
-    <dl class="devs"><div><dt>Newer Wi-Fi adapters</dt><dd>Adapters and built-in Wi-Fi modules with firmware 2.8.0 or later.</dd></div><div><dt>BRP069-era adapters</dt><dd>The interface the Home Assistant Daikin integration also uses, including built-in Wi-Fi units of the same era.</dd></div><div><dt>AirBase (BRP15B61)</dt><dd>Common on Australian ducted systems. Zone control is not available yet.</dd></div><div><dt>Secure BRP072C adapters</dt><dd>Such as the US BRP072C42. Enter the 13-digit key printed on the adapter&#x27;s sticker.</dd></div></dl>
+    <dl class="devs"><div><dt>Newer Wi-Fi adapters</dt><dd>Adapters and built-in Wi-Fi modules with firmware 2.8.0 or later.</dd></div><div><dt>BRP069-era adapters</dt><dd>The interface the Home Assistant Daikin integration also uses, including built-in Wi-Fi units of the same era.</dd></div><div><dt>AirBase (BRP15B61) and SkyFi</dt><dd>Common on Australian ducted systems, with a switch per zone. A SkyFi adapter needs its password.</dd></div><div><dt>Secure BRP072C adapters</dt><dd>Such as the US BRP072C42. Enter the 13-digit key printed on the adapter&#x27;s sticker.</dd></div></dl>
     <div class="cloud">
       <h3>Not supported: cloud-only units</h3>
       <p>Daikin&#x27;s newest adapters can&#x27;t be controlled over the local network at all, including the European BRP069C4x/C8x and the built-in Wi-Fi of the US ATMOSPHERA (FTXM-W). They work only through Daikin&#x27;s cloud, so no local plugin can control them. An ESP32-Faikin board or an IR blaster are the alternatives. <a href="https://github.com/tasict/homebridge-daikin-local-platform/issues/17">Read the full investigation</a></p>
