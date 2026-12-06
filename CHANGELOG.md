@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.2.1 (2026-12-06)
+
+Several of these come from a review of [pydaikin](https://github.com/fredrike/pydaikin), the library behind Home Assistant's Daikin integration.
+
+- Fixed: with units on the newer adapters (firmware 2.8.0 and later), a command the unit refused — for example a temperature outside its range — showed as done in the Home app. The plugin now checks the unit's answer, reports such a command as failed and logs it.
+- Fixed: some newer units (e.g. the Urusara X) have no target temperature of their own in Auto mode. Their Auto range showed no valid temperatures over HomeKit and Matter, and changing it seemed to work but did nothing. The range now shows the unit's cooling and heating temperatures, and changing it in Auto reports a failure, with a log line saying why.
+- Units on the older query-string adapters (BRP069, BRP072C, AirBase) that only take whole degrees used to refuse half-degree temperatures such as 23.5° from the Home app. The plugin now sets the next whole degree (24°) instead, notes once in the log that the unit takes whole degrees only, and rounds every later temperature for it right away.
+- The network scan in the settings UI marks an adapter of Daikin's newest generation that is still on a firmware below 2.8.0 — these have no local API and only work through Daikin's cloud — with a *cloud only* badge. The unit can still be added.
+- A missing reading (e.g. a unit reporting no room temperature or humidity for a moment) no longer reaches HomeKit as an invalid value: the Home app keeps the last reading, and the unit shows as idle rather than heating while its room temperature is unknown. Room temperatures below 0 °C are now read correctly on the newer adapters.
+
 ## 2.2.0 (2026-10-30)
 
 - Added a per-device *Outdoor temperature* option ([#22](https://github.com/tasict/homebridge-daikin-local-platform/issues/22)): a unit's outdoor temperature sensor can now be an accessory of its own, which the Home app lets you put in another room than the unit (e.g. a Garden room), or be hidden. Units that share an outdoor unit report the same reading, so you can keep it on one unit and hide it on the others — *Hide on the other units* in the edit form does that in one step, and a preview there shows where the sensor ends up in the Home app. Configured from the device's edit form in the settings UI — such units show an *outdoor separate* or *outdoor hidden* chip in the device list — or via the new `climateOutdoorSeparate` and `climateOutdoorHidden` config arrays (same rules as `climateCoolingOnly`). Over Matter the sensor already is an accessory of its own, so only *Hidden* changes anything there. Moving the sensor makes it a new accessory in the Home app, so its room and automations need setting up again.
