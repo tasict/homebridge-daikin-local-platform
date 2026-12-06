@@ -113,9 +113,10 @@
      with what the network scan reports (name/MAC/firmware/secure); scanned
      units not configured yet appear in the same list with an add button.
      Per-device settings live inside the device's own inline edit form as
-     option rows: the 13-digit BRP072C key (climateKeys), the cooling-only
-     flag (climateCoolingOnly), the swing-switches flag
-     (climateSwingSwitches), the setpoint-as-temperature flag
+     option rows: the 13-digit BRP072C key or SkyFi password (climateKeys),
+     the cooling-only flag (climateCoolingOnly), the swing-switches flag
+     (climateSwingSwitches), the feature- and zone-switch flags
+     (climateFeatureSwitches / climateZoneSwitches), the setpoint-as-temperature flag
      (climateSetpointAsTemperature), where the outdoor temperature sensor
      goes (climateOutdoorSeparate / climateOutdoorHidden) and the Matter
      choice (climateMatter / climateMatterMigration) — there are no
@@ -231,6 +232,8 @@
     matter: '<svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true" focusable="false"><circle cx="8" cy="3" r="1.6"/><circle cx="3" cy="12.5" r="1.6"/><circle cx="13" cy="12.5" r="1.6"/><path d="M8 4.6v4.2M4.4 11.6 8 8.8l3.6 2.8"/></svg>',
     thermo: '<svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M6.5 9.4V3a1.5 1.5 0 0 1 3 0v6.4a3 3 0 1 1-3 0z"/></svg>',
     swing: '<svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M8 2v12M6 4l2-2 2 2M6 12l2 2 2-2M2 8h12M4 6 2 8l2 2M12 6l2 2-2 2"/></svg>',
+    bolt: '<svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M9 1.5 3.5 9H8l-1 5.5L12.5 7H8l1-5.5z"/></svg>',
+    zones: '<svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="2" y="2" width="12" height="12" rx="1.5"/><path d="M8 2v12M2 8h6"/></svg>',
     outdoor: '<svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="2.7"/><path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M3.4 12.6l1.1-1.1M11.5 4.5l1.1-1.1"/></svg>',
     unit: '<svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="1.5" y="3" width="13" height="6.5" rx="1.5"/><path d="M4.5 7h7M5 12.5l-1 1.5M8 12.5V14M11 12.5l1 1.5"/></svg>',
   };
@@ -251,10 +254,12 @@
   // `orig` snapshots the row when an edit opens so Cancel/Esc can revert);
   // climateKeys entries that match no device survive in orphanKeys until the
   // user adopts them back or deletes them — never dropped silently.
-  let deviceRows = [];              // [{ value: "<ip[:port]>", key?, coolOnly?, swingSwitches?, setpoint?, outdoorSeparate?, outdoorHidden?, matter?, matterMigration?, editing?, ... }]
+  let deviceRows = [];              // [{ value: "<ip[:port]>", key?, coolOnly?, swingSwitches?, featureSwitches?, zoneSwitches?, setpoint?, outdoorSeparate?, outdoorHidden?, matter?, matterMigration?, editing?, ... }]
   let orphanKeys = [];              // [{ ip, key }]
   let orphanCoolingOnly = [];       // climateCoolingOnly entries matching no device
   let orphanSwingSwitches = [];     // climateSwingSwitches entries matching no device
+  let orphanFeatureSwitches = [];   // climateFeatureSwitches entries matching no device
+  let orphanZoneSwitches = [];      // climateZoneSwitches entries matching no device
   let orphanSetpoint = [];          // climateSetpointAsTemperature entries matching no device
   let orphanOutdoorSeparate = [];   // climateOutdoorSeparate entries matching no device
   let orphanOutdoorHidden = [];     // climateOutdoorHidden entries matching no device
@@ -436,6 +441,29 @@
       delete config.climateSwingSwitches;
     }
 
+    // Feature- and zone-switch flags, same shape and rules.
+    const featureSwitchesEntries = deviceRows
+      .filter((row) => row.value.trim() !== '' && row.featureSwitches === true)
+      .map((row) => row.value.trim())
+      .concat(orphanFeatureSwitches);
+
+    if (featureSwitchesEntries.length > 0) {
+      config.climateFeatureSwitches = featureSwitchesEntries;
+    } else {
+      delete config.climateFeatureSwitches;
+    }
+
+    const zoneSwitchesEntries = deviceRows
+      .filter((row) => row.value.trim() !== '' && row.zoneSwitches === true)
+      .map((row) => row.value.trim())
+      .concat(orphanZoneSwitches);
+
+    if (zoneSwitchesEntries.length > 0) {
+      config.climateZoneSwitches = zoneSwitchesEntries;
+    } else {
+      delete config.climateZoneSwitches;
+    }
+
     const setpointEntries = deviceRows
       .filter((row) => row.value.trim() !== '' && row.setpoint === true)
       .map((row) => row.value.trim())
@@ -576,6 +604,8 @@
   function adoptOrphanFlags(row) {
     adoptOrphanFlag(orphanCoolingOnly, row, 'coolOnly');
     adoptOrphanFlag(orphanSwingSwitches, row, 'swingSwitches');
+    adoptOrphanFlag(orphanFeatureSwitches, row, 'featureSwitches');
+    adoptOrphanFlag(orphanZoneSwitches, row, 'zoneSwitches');
     adoptOrphanFlag(orphanSetpoint, row, 'setpoint');
     adoptOrphanFlag(orphanOutdoorSeparate, row, 'outdoorSeparate');
     adoptOrphanFlag(orphanOutdoorHidden, row, 'outdoorHidden');
@@ -601,6 +631,8 @@
     [
       [row.coolOnly, orphanCoolingOnly],
       [row.swingSwitches, orphanSwingSwitches],
+      [row.featureSwitches, orphanFeatureSwitches],
+      [row.zoneSwitches, orphanZoneSwitches],
       [row.setpoint, orphanSetpoint],
       [row.outdoorSeparate, orphanOutdoorSeparate],
       [row.outdoorHidden, orphanOutdoorHidden],
@@ -620,6 +652,8 @@
     key: row.key,
     coolOnly: row.coolOnly === true,
     swingSwitches: row.swingSwitches === true,
+    featureSwitches: row.featureSwitches === true,
+    zoneSwitches: row.zoneSwitches === true,
     setpoint: row.setpoint === true,
     outdoorSeparate: row.outdoorSeparate === true,
     outdoorHidden: row.outdoorHidden === true,
@@ -681,6 +715,20 @@
       chip.className = 'dlp-chip';
       chip.innerHTML = ICONS.swing;
       chip.appendChild(document.createTextNode('swing'));
+      title.appendChild(chip);
+    }
+    if (opts.featureSwitches) {
+      const chip = document.createElement('span');
+      chip.className = 'dlp-chip';
+      chip.innerHTML = ICONS.bolt;
+      chip.appendChild(document.createTextNode('features'));
+      title.appendChild(chip);
+    }
+    if (opts.zoneSwitches) {
+      const chip = document.createElement('span');
+      chip.className = 'dlp-chip';
+      chip.innerHTML = ICONS.zones;
+      chip.appendChild(document.createTextNode('zones'));
       title.appendChild(chip);
     }
     if (opts.setpoint) {
@@ -842,6 +890,16 @@
       } else {
         delete row.swingSwitches;
       }
+      if (orig.featureSwitches) {
+        row.featureSwitches = true;
+      } else {
+        delete row.featureSwitches;
+      }
+      if (orig.zoneSwitches) {
+        row.zoneSwitches = true;
+      } else {
+        delete row.zoneSwitches;
+      }
       if (orig.setpoint) {
         row.setpoint = true;
       } else {
@@ -943,10 +1001,11 @@
     options.className = 'dlp-opts';
     form.appendChild(options);
 
-    // Secure adapter
+    // Secure adapter (or SkyFi password)
     const secure = optionRow('Secure adapter',
       'A BRP072C adapter paired with the Daikin Comfort Control app — needs '
-      + 'the 13-digit key printed on the sticker next to the SSID.');
+      + 'the 13-digit key printed on the sticker next to the SSID. A SkyFi '
+      + 'adapter (port 2000) needs its password here instead.');
     const secureSwitch = switchControl(row.editSecure === true || row.secureManual === true, 'Secure adapter');
     if (row.editSecure) {
       // The scan reported the unit secure, or a key already exists — the
@@ -974,20 +1033,22 @@
       keyInput = document.createElement('input');
       keyInput.type = 'text';
       keyInput.className = 'form-control form-control-sm dlp-key';
-      keyInput.placeholder = '13-digit key';
-      keyInput.maxLength = 13;
-      keyInput.inputMode = 'numeric';
+      keyInput.placeholder = '13-digit key or SkyFi password';
+      keyInput.maxLength = 64;
       keyInput.autocomplete = 'off';
-      keyInput.setAttribute('aria-label', '13-digit key');
+      keyInput.setAttribute('aria-label', '13-digit key or SkyFi password');
       keyInput.value = row.key || '';
 
       const keyHint = document.createElement('div');
       keyHint.className = 'dlp-invalid-hint';
       keyHint.style.display = 'none';
-      keyHint.textContent = 'The key is exactly 13 digits — printed on the sticker next to the SSID.';
+      keyHint.textContent = 'A BRP072C key is exactly 13 digits — printed on the sticker next to the SSID.';
 
+      // Only a value of digits can be meant as a BRP072C key; anything else
+      // is taken as a SkyFi password.
       const validateKey = () => {
-        const bad = keyInput.value.trim() !== '' && !looksLikeKey(keyInput.value);
+        const value = keyInput.value.trim();
+        const bad = /^\d+$/.test(value) && !looksLikeKey(value);
         keyInput.classList.toggle('is-invalid', bad);
         keyInput.setAttribute('aria-invalid', bad ? 'true' : 'false');
         keyHint.style.display = bad ? '' : 'none';
@@ -1061,6 +1122,40 @@
     });
     swing.opt.appendChild(swingSwitch.label);
     options.appendChild(swing.opt);
+
+    // Feature switches: special modes, the status light, the power cap.
+    const features = optionRow('Feature switches',
+      'Add a switch for each feature the unit has — Comfort Airflow and Econo on '
+      + 'newer adapters; Powerful, Econo, Streamer and the status light on older '
+      + 'ones — and its power cap (demand control) as a Power Limit dimmer. Over '
+      + 'HomeKit and Matter alike; units without any of them get none.');
+    const featureSwitch = switchControl(row.featureSwitches === true, 'Feature switches');
+    featureSwitch.input.addEventListener('change', () => {
+      if (featureSwitch.input.checked) {
+        row.featureSwitches = true;
+      } else {
+        delete row.featureSwitches;
+      }
+      sync();
+    });
+    features.opt.appendChild(featureSwitch.label);
+    options.appendChild(features.opt);
+
+    // Zone switches (ducted AirBase / SkyFi systems)
+    const zones = optionRow('Zone switches',
+      'Add a switch per zone, named after the zone, for ducted systems on '
+      + 'AirBase or SkyFi adapters. Over HomeKit and Matter alike.');
+    const zoneSwitch = switchControl(row.zoneSwitches === true, 'Zone switches');
+    zoneSwitch.input.addEventListener('change', () => {
+      if (zoneSwitch.input.checked) {
+        row.zoneSwitches = true;
+      } else {
+        delete row.zoneSwitches;
+      }
+      sync();
+    });
+    zones.opt.appendChild(zoneSwitch.label);
+    options.appendChild(zones.opt);
 
     // Setpoint as temperature (issue #20)
     const setpoint = optionRow('Show setpoint as temperature',
@@ -1337,6 +1432,8 @@
         secure: rowKey(row) !== '',
         coolOnly: row.coolOnly === true,
         swingSwitches: row.swingSwitches === true,
+        featureSwitches: row.featureSwitches === true,
+        zoneSwitches: row.zoneSwitches === true,
         setpoint: row.setpoint === true,
         outdoor: outdoorChoice(row),
         matter: matterChoice(row),
@@ -1732,7 +1829,7 @@
     }
   }
 
-  // Attach climateCoolingOnly / climateSwingSwitches / climateSetpointAsTemperature / climateOutdoor* / climateMatter* entries to their device
+  // Attach climateCoolingOnly / climateSwingSwitches / climateFeatureSwitches / climateZoneSwitches / climateSetpointAsTemperature / climateOutdoor* / climateMatter* entries to their device
   // rows — exact entry first, then bare IP, same repair rules as climateKeys.
   // Leftovers ride along in the orphan lists (and are written back verbatim)
   // so a device removed and re-added later gets its flags back.
@@ -1752,6 +1849,8 @@
   };
   loadFlagList(config.climateCoolingOnly, 'coolOnly', orphanCoolingOnly);
   loadFlagList(config.climateSwingSwitches, 'swingSwitches', orphanSwingSwitches);
+  loadFlagList(config.climateFeatureSwitches, 'featureSwitches', orphanFeatureSwitches);
+  loadFlagList(config.climateZoneSwitches, 'zoneSwitches', orphanZoneSwitches);
   loadFlagList(config.climateSetpointAsTemperature, 'setpoint', orphanSetpoint);
   loadFlagList(config.climateOutdoorSeparate, 'outdoorSeparate', orphanOutdoorSeparate);
   loadFlagList(config.climateOutdoorHidden, 'outdoorHidden', orphanOutdoorHidden);

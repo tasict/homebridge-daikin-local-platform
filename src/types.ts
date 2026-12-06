@@ -4,8 +4,9 @@ import { DaikinDevice } from './daikin-local';
 
 export interface DaikinPlatformConfig extends PlatformConfig {
   climateIPs: Array<string>;
-  // Keys for secure BRP072C adapters: one { "<ip>": "<13-digit key>" } map
-  // entry per unit, matching the IP exactly as written in climateIPs.
+  // Keys for secure BRP072C adapters (13 digits) and SkyFi passwords: one
+  // { "<ip>": "<key>" } map entry per unit, matching the IP exactly as
+  // written in climateIPs.
   climateKeys?: Array<Record<string, string>>;
   // climateIPs entries of units to expose as cooling-only in HomeKit
   // (Heating and Auto hidden) — an override for cool-only hardware whose
@@ -33,6 +34,14 @@ export interface DaikinPlatformConfig extends PlatformConfig {
   // climateIPs entries of units that publish no outdoor temperature sensor
   // (takes precedence over climateOutdoorSeparate).
   climateOutdoorHidden?: Array<string>;
+  // climateIPs entries of units that get a switch for each feature they
+  // have (Comfort airflow, Econo, Powerful, Streamer, the adapter's status
+  // light) and their demand control cap as a dimmer —
+  // over HomeKit and Matter alike.
+  climateFeatureSwitches?: Array<string>;
+  // climateIPs entries of ducted units (AirBase, SkyFi) that get a switch
+  // per zone, over HomeKit and Matter alike.
+  climateZoneSwitches?: Array<string>;
   // Language for the default HomeKit names of plugin-created services (see
   // src/i18n.ts). Same codes as the Homebridge UI languages; the settings
   // UI defaults it to the language selected there. Absent = English.

@@ -9,7 +9,9 @@ import {
   CLIMATE_MODE_HUMIDIFY,
   CLIMATE_MODE_FAN,
   CLIMATE_MODE_HEATING,
-  FAN_SPEED_TABLE
+  DAIKIN_FEATURES,
+  FAN_SPEED_TABLE,
+  isZoneInUse,
 } from '../daikin-local';
 import {DaikinLocalAPI, DaikinDevice} from '../daikin-local';
 import { getServiceNames, isDefaultServiceName, ServiceNames, ServiceNameKey } from '../i18n';
@@ -33,6 +35,13 @@ export default class ClimateAccessory {
   private _supportsOutdoorTemperature = true;
   private _supportsSwingVertical = false;
   private _supportsSwingHorizontal = false;
+  // Optional tiles (climateFeatureSwitches / climateZoneSwitches), refreshed
+  // with the status.
+  private _featureServices: { feature: typeof DAIKIN_FEATURES[number]; service: Service }[] = [];
+  private _zoneServices: { index: number; service: Service }[] = [];
+  // The power cap a switched-off Power Limit dimmer comes back on with: the
+  // unit resets its cap to 100 % when demand control is switched off.
+  private _demandLimit = 100;
   // Localized default service names (language config field).
   private _names: ServiceNames;
 
@@ -164,24 +173,32 @@ export default class ClimateAccessory {
         this.services['Climate'].getCharacteristic(this.platform.Characteristic.HeatingThresholdTemperature));
     }
 
-    // Fan control service
-    this.services['Fan'] = this.accessory.getService(this.platform.Service.Fan)
-      || this.accessory.addService(this.platform.Service.Fan);
+    // Fan control service — not on units whose fan speed cannot be set
+    // (some ducted AirBase systems).
+    if (accessory.context.device?.supportsFanSpeedControl() ?? true) {
+      this.services['Fan'] = this.accessory.getService(this.platform.Service.Fan)
+        || this.accessory.addService(this.platform.Service.Fan);
 
-    this.services['Fan'].getCharacteristic(this.platform.Characteristic.On)
-    .onGet(this.getFanStatus.bind(this))
-    .onSet(this.setFanStatus.bind(this));
+      this.services['Fan'].getCharacteristic(this.platform.Characteristic.On)
+      .onGet(this.getFanStatus.bind(this))
+      .onSet(this.setFanStatus.bind(this));
 
-    this.services['Fan'].getCharacteristic(this.platform.Characteristic.RotationSpeed)
-    .setProps({
-      unit: null,
-      format: this.platform.api.hap.Formats.UINT8,
-      minValue: 0,
-      maxValue: 6,
-      validValues: [0, 1, 2, 3, 4, 5, 6]
-    })
-    .onGet(this.getRotationSpeed.bind(this))
-    .onSet(this.setRotationSpeed.bind(this));
+      this.services['Fan'].getCharacteristic(this.platform.Characteristic.RotationSpeed)
+      .setProps({
+        unit: null,
+        format: this.platform.api.hap.Formats.UINT8,
+        minValue: 0,
+        maxValue: 6,
+        validValues: [0, 1, 2, 3, 4, 5, 6]
+      })
+      .onGet(this.getRotationSpeed.bind(this))
+      .onSet(this.setRotationSpeed.bind(this));
+    } else {
+      const staleFan = this.accessory.getService(this.platform.Service.Fan);
+      if (staleFan) {
+        this.accessory.removeService(staleFan);
+      }
+    }
 
     ////
     // Vane swing. The HeaterCooler's binary SwingMode (native Home-app
@@ -240,6 +257,9 @@ export default class ClimateAccessory {
         }
       }
     }
+
+    this.configureFeatureServices();
+    this.configureZoneServices();
 
     /*
     //
@@ -323,6 +343,127 @@ export default class ClimateAccessory {
       .setCharacteristic(this.platform.Characteristic.Model, device?.getDeviceType() || 'Unknown')
       .setCharacteristic(this.platform.Characteristic.SerialNumber, serialNumber)
       .setCharacteristic(this.platform.Characteristic.FirmwareRevision, device?.getFirmwareVersion() || 'Unknown');
+  }
+
+  // One Switch per feature the unit has (special modes, the adapter's status
+  // light) and its demand control cap as a dimmer, while
+  // climateFeatureSwitches lists the unit; dropped otherwise.
+  private configureFeatureServices() {
+    const device = this.accessory.context.device;
+    const enabled = this.platform.isFeatureSwitchesEnabled(device?.IP);
+
+    for (const feature of DAIKIN_FEATURES) {
+      const subtype = `feature-${feature}`;
+      const restored = this.accessory.getServiceById(this.platform.Service.Switch, subtype);
+
+      if (enabled && device?.supportsFeature(feature)) {
+        const service = restored
+          || this.accessory.addService(this.platform.Service.Switch, this._names[feature], subtype);
+        this.applyDefaultServiceName(service, feature, !restored);
+        service.getCharacteristic(this.platform.Characteristic.On)
+          .onGet(() => this.accessory.context.device.getFeature(feature))
+          .onSet(async (value) => {
+            this.assertCommand(await this.accessory.context.device.setFeature(feature, value === true));
+          });
+        this._featureServices.push({ feature, service });
+      } else if (restored) {
+        this.accessory.removeService(restored);
+      }
+    }
+
+    const restoredLimit = this.accessory.getServiceById(this.platform.Service.Lightbulb, 'power-limit');
+    // A restored dimmer stays while the unit's demand control could not be
+    // read; the next refresh fills it in.
+    const keepLimit = restoredLimit !== undefined && device?.isCapabilityKnown('demandControl') === false;
+
+    if (enabled && (device?.supportsDemandControl() || keepLimit)) {
+      const service = restoredLimit
+        || this.accessory.addService(this.platform.Service.Lightbulb, this._names.powerLimit, 'power-limit');
+      this.applyDefaultServiceName(service, 'powerLimit', !restoredLimit);
+      if (device.isDemandControlOn()) {
+        this._demandLimit = device.getDemandLimit();
+      }
+      service.getCharacteristic(this.platform.Characteristic.On)
+        .onGet(() => this.accessory.context.device.isDemandControlOn())
+        .onSet(async (value) => {
+          const unit = this.accessory.context.device;
+          if ((value === true) !== unit.isDemandControlOn()) {
+            this.assertCommand(await unit.setDemandControl(value === true, this._demandLimit));
+          }
+        });
+      service.getCharacteristic(this.platform.Characteristic.Brightness)
+        .setProps({ minValue: 0, maxValue: 100, minStep: 5 })
+        .onGet(() => this.demandLimitShown())
+        .onSet(async (value) => {
+          const unit = this.accessory.context.device;
+          const limit = Number(value);
+          if (limit > 0) {
+            this._demandLimit = limit;
+          }
+          if (limit > 0 && (!unit.isDemandControlOn() || unit.getDemandLimit() !== limit)) {
+            this.assertCommand(await unit.setDemandControl(true, limit));
+          }
+        });
+      this.services['PowerLimit'] = service;
+    } else if (restoredLimit) {
+      this.accessory.removeService(restoredLimit);
+    }
+  }
+
+  // The cap while demand control is on, else the one it comes back on with.
+  private demandLimitShown(): number {
+    const device = this.accessory.context.device;
+    return device.isDemandControlOn() ? device.getDemandLimit() : this._demandLimit;
+  }
+
+  // One Switch per zone of a ducted system, named after the zone, while
+  // climateZoneSwitches lists the unit; unused zone slots get none. Switches
+  // of zones the unit no longer reports (or all, when off) are dropped —
+  // unless the zone list could not be read, which keeps the restored ones.
+  private configureZoneServices() {
+    const device = this.accessory.context.device;
+    const enabled = this.platform.isZoneSwitchesEnabled(device?.IP);
+    const known = device?.isCapabilityKnown('zones') ?? true;
+    const zones = device?.getZones() ?? [];
+    const wanted = new Set<number>();
+
+    if (enabled && known) {
+      zones.forEach((zone, index) => {
+        if (isZoneInUse(zone)) {
+          wanted.add(index);
+        }
+      });
+    }
+
+    for (const service of [...this.accessory.services]) {
+      const match = /^zone-(\d+)$/.exec(service.subtype ?? '');
+      if (service.UUID !== this.platform.Service.Switch.UUID || !match) {
+        continue;
+      }
+      const index = parseInt(match[1], 10);
+      if (enabled && !known) {
+        wanted.add(index);
+      } else if (!wanted.has(index)) {
+        this.accessory.removeService(service);
+      }
+    }
+
+    for (const index of [...wanted].sort((a, b) => a - b)) {
+      const subtype = `zone-${index}`;
+      const restored = this.accessory.getServiceById(this.platform.Service.Switch, subtype);
+      const name = zones[index]?.name ?? `Zone ${index + 1}`;
+      const service = restored || this.accessory.addService(this.platform.Service.Switch, name, subtype);
+      if (!restored) {
+        service.addOptionalCharacteristic(this.platform.Characteristic.ConfiguredName);
+        service.setCharacteristic(this.platform.Characteristic.ConfiguredName, name);
+      }
+      service.getCharacteristic(this.platform.Characteristic.On)
+        .onGet(() => this.accessory.context.device.getZones()[index]?.on ?? false)
+        .onSet(async (value) => {
+          this.assertCommand(await this.accessory.context.device.setZone(index, value === true));
+        });
+      this._zoneServices.push({ index, service });
+    }
   }
 
   // Apply the localized default name to a plugin-created service. On
@@ -585,16 +726,14 @@ export default class ClimateAccessory {
       return State.INACTIVE;
     }
 
-    const currentTemperature = device.getIndoorTemperature();
-    const targetTemperature = device.getTargetTemperature();
-    // Without either reading (no indoor sensor value, no Auto setpoint) the
-    // direction is unknown: idle, like the Matter accessory.
-    const known = Number.isFinite(currentTemperature) && Number.isFinite(targetTemperature);
+    // The compressor when the unit reports it, else the room vs the target
+    // (DaikinDevice.getActivity, shared with the Matter accessory).
+    const activity = device.getActivity();
 
     let state = State.IDLE;
-    if (known && (currentMode === CLIMATE_MODE_AUTO || currentMode === CLIMATE_MODE_HEATING) && currentTemperature < targetTemperature) {
+    if (activity === 'heating') {
       state = State.HEATING;
-    } else if (known && (currentMode === CLIMATE_MODE_AUTO || currentMode === CLIMATE_MODE_COOLING) && currentTemperature > targetTemperature) {
+    } else if (activity === 'cooling') {
       state = State.COOLING;
     } else if (![CLIMATE_MODE_AUTO, CLIMATE_MODE_HEATING, CLIMATE_MODE_COOLING, CLIMATE_MODE_DEHUMIDIFY,
       CLIMATE_MODE_HUMIDIFY, CLIMATE_MODE_FAN].includes(currentMode)) {
@@ -747,6 +886,20 @@ export default class ClimateAccessory {
       if (this.services['HorizontalSwing']) {
         this.services['HorizontalSwing'].updateCharacteristic(this.platform.Characteristic.On,
           this.accessory.context.device.getSwingHorizontal());
+      }
+
+      for (const { feature, service } of this._featureServices) {
+        service.updateCharacteristic(this.platform.Characteristic.On, this.accessory.context.device.getFeature(feature));
+      }
+      if (this.services['PowerLimit']) {
+        this.services['PowerLimit'].updateCharacteristic(this.platform.Characteristic.On, this.accessory.context.device.isDemandControlOn());
+        this.services['PowerLimit'].updateCharacteristic(this.platform.Characteristic.Brightness, this.demandLimitShown());
+      }
+      const zones = this.accessory.context.device.getZones();
+      for (const { index, service } of this._zoneServices) {
+        if (zones[index]) {
+          service.updateCharacteristic(this.platform.Characteristic.On, zones[index].on);
+        }
       }
 
       //this.services['MotionSensor'].updateCharacteristic(this.platform.Characteristic.On, this.accessory.context.device.getMotionDetection());

@@ -24,7 +24,7 @@
       },
       "climateKeys": {
         "type": "array",
-        "description": "13-digit keys for secure (BRP072C) adapters. One entry per device, in the form { \"<ip exactly as written in climateIPs>\": \"<key>\" }. Edited from the device list in the settings UI.",
+        "description": "13-digit keys for secure (BRP072C) adapters, and passwords for SkyFi adapters. One entry per device, in the form { \"<ip exactly as written in climateIPs>\": \"<key or password>\" }. Edited from the device list in the settings UI.",
         "items": {
           "type": "object",
           "additionalProperties": {
@@ -84,6 +84,20 @@
       "climateOutdoorHidden": {
         "type": "array",
         "description": "Units that publish no outdoor temperature sensor, by IP exactly as written in climateIPs (takes precedence over climateOutdoorSeparate). Units on the same outdoor unit report the same reading. Edited from the device list in the settings UI.",
+        "items": {
+          "type": "string"
+        }
+      },
+      "climateFeatureSwitches": {
+        "type": "array",
+        "description": "Units that get a switch for each feature they have — Comfort Airflow and Econo on newer adapters; Powerful, Econo, Streamer and the adapter's status light on older ones — and their demand control (power cap) as a Power Limit dimmer, by IP exactly as written in climateIPs. Over HomeKit and Matter alike. Edited from the device list in the settings UI.",
+        "items": {
+          "type": "string"
+        }
+      },
+      "climateZoneSwitches": {
+        "type": "array",
+        "description": "Ducted units (AirBase, SkyFi) that get a switch per zone, named after the zone, by IP exactly as written in climateIPs. Over HomeKit and Matter alike. Edited from the device list in the settings UI.",
         "items": {
           "type": "string"
         }

@@ -9,7 +9,10 @@ import {
   CLIMATE_MODE_DEHUMIDIFY,
   CLIMATE_MODE_FAN,
   CLIMATE_MODE_HEATING,
+  DAIKIN_FEATURES,
+  DaikinFeature,
   FAN_SPEED_TABLE,
+  isZoneInUse,
 } from '../daikin-local';
 import { EnergyLedger } from '../energy-ledger';
 import { PLUGIN_NAME } from '../settings';
@@ -36,11 +39,16 @@ const SEQUENCE_COOLING_AND_HEATING = 4;
 const DEADBAND = 2 * AUTO_SETPOINT_OFFSET;
 
 // The declared setpoints, from which Homebridge derives the thermostat
-// features (see the class comment); the platform rebuilds a cached accessory
-// whose signature differs.
-export const thermostatFeatureSignature = (clusters: MatterAccessory['clusters']): string => {
+// features (see the class comment), and the metering clusters, which it
+// adds to the endpoint when it builds one; the platform rebuilds a cached
+// accessory whose signature differs (e.g. a BRP069 unit that now reports
+// its energy).
+export const thermostatFeatureSignature = (clusters: MatterAccessory['clusters'], metering = true): string => {
   const thermostat = clusters?.thermostat ?? {};
-  return ['occupiedHeatingSetpoint', 'occupiedCoolingSetpoint'].filter((key) => key in thermostat).join(',');
+  return [
+    ...['occupiedHeatingSetpoint', 'occupiedCoolingSetpoint'].filter((key) => key in thermostat),
+    ...(metering ? ['electricalPowerMeasurement', 'electricalEnergyMeasurement'] : []).filter((key) => clusters?.[key] !== undefined),
+  ].join(',');
 };
 
 // Matter FanControl FanModeEnum and the OffLowMedHigh sequence (Homebridge's
@@ -71,6 +79,11 @@ const fitLabel = (text: string, maxBytes = NODE_LABEL_MAX_BYTES): string => {
   }
   return fitted.trim();
 };
+
+// LevelControl's 1..254 as a percentage, both ways.
+const MAX_LEVEL = 254;
+const toLevel = (percent: number) => clamp(Math.round(percent * MAX_LEVEL / 100), [1, MAX_LEVEL]);
+const fromLevel = (level: number) => Math.round(level * 100 / MAX_LEVEL);
 
 const toMatterTemp = (celsius: number) => Math.round(celsius * 100);
 const fromMatterTemp = (value: number) => Math.round(value / 50) / 2; // 0.01 °C -> 0.5 °C steps
@@ -111,18 +124,27 @@ export default class ClimateMatterAccessory {
   public readonly UUID: string;
   public readonly accessory: MatterAccessory;
   // The unit's other accessories (fan, sensors, swing), see the class comment.
-  public readonly fanAccessory: MatterAccessory;
+  public readonly fanAccessory?: MatterAccessory;
   public readonly humidityAccessory?: MatterAccessory;
   public readonly outdoorAccessory?: MatterAccessory;
   public readonly swingAccessory?: MatterAccessory;
+  // climateFeatureSwitches / climateZoneSwitches, like their HAP tiles.
+  public readonly featureAccessories: { feature: DaikinFeature; accessory: MatterAccessory }[] = [];
+  public readonly powerLimitAccessory?: MatterAccessory;
+  public readonly zoneAccessories: MatterAccessory[] = [];
   private readonly supportsHeat: boolean;
   private readonly supportsCool: boolean;
   private readonly supportsSwingVertical: boolean;
   private readonly supportsSwingHorizontal: boolean;
   private heatRange: number[];
   private coolRange: number[];
-  private readonly metered: boolean;
+  // Instantaneous power (dsiot en_ipower) and the energy history (those and
+  // BRP069 units reporting it) are declared separately.
+  private readonly powerMetered: boolean;
+  private readonly energyMetered: boolean;
   private readonly ledger?: EnergyLedger;
+  // See ClimateAccessory._demandLimit.
+  private demandLimit = 100;
   private lastEnergy = '';
   // Last explicit fan speed, restored when the fan is switched back on
   // (same as ClimateAccessory; starts at quiet).
@@ -154,7 +176,8 @@ export default class ClimateMatterAccessory {
     this.supportsSwingHorizontal = device.supportsSwingHorizontal();
     this.coolRange = this.range(device.getCoolingThresholdTemperatureRange());
     this.heatRange = this.range(device.getHeatingThresholdTemperatureRange());
-    this.metered = device.supportsPowerMeasurement();
+    this.powerMetered = device.supportsPowerMeasurement();
+    this.energyMetered = device.supportsEnergyMeasurement();
 
     // With both setpoints Homebridge enables AutoMode, whose dead band also
     // applies to the limits.
@@ -176,9 +199,11 @@ export default class ClimateMatterAccessory {
       },
     };
 
-    if (this.metered) {
-      this.ledger = new EnergyLedger(path.join(platform.api.user.storagePath(), PLUGIN_NAME, `energy-${mac}.json`));
+    if (this.powerMetered) {
       clusters.electricalPowerMeasurement = { activePower: this.activePower() };
+    }
+    if (this.energyMetered) {
+      this.ledger = new EnergyLedger(path.join(platform.api.user.storagePath(), PLUGIN_NAME, `energy-${mac}.json`));
       clusters.electricalEnergyMeasurement = { cumulativeEnergyImported: null, periodicEnergyImported: null };
     }
 
@@ -220,15 +245,18 @@ export default class ClimateMatterAccessory {
       ...extra,
     });
 
-    this.fanAccessory = companion('fan', names.fan, matter.deviceTypes.Fan, {
-      clusters: { fanControl: { ...this.fanState(), fanModeSequence: FAN_MODE_SEQUENCE_OFF_LOW_MED_HIGH } },
-      handlers: {
-        fanControl: {
-          fanModeChange: ({ fanMode }) => this.serial(() => this.setFanMode(fanMode)),
-          percentSettingChange: ({ percentSetting }) => this.serial(() => this.setFanPercent(percentSetting)),
+    // Not on units whose fan speed cannot be set (some ducted AirBase systems).
+    if (device.supportsFanSpeedControl()) {
+      this.fanAccessory = companion('fan', names.fan, matter.deviceTypes.Fan, {
+        clusters: { fanControl: { ...this.fanState(), fanModeSequence: FAN_MODE_SEQUENCE_OFF_LOW_MED_HIGH } },
+        handlers: {
+          fanControl: {
+            fanModeChange: ({ fanMode }) => this.serial(() => this.setFanMode(fanMode)),
+            percentSettingChange: ({ percentSetting }) => this.serial(() => this.setFanPercent(percentSetting)),
+          },
         },
-      },
-    });
+      });
+    }
     if (device.supportsIndoorHumidity()) {
       this.humidityAccessory = companion('humidity', names.humidity, matter.deviceTypes.HumiditySensor, {
         clusters: { relativeHumidityMeasurement: this.humidityState() },
@@ -252,11 +280,88 @@ export default class ClimateMatterAccessory {
         },
       });
     }
+
+    // Feature switches and the power cap (climateFeatureSwitches): the
+    // unit's own state, whether it runs or not, like the HomeKit tiles.
+    if (platform.isFeatureSwitchesEnabled(device.IP)) {
+      for (const feature of DAIKIN_FEATURES.filter((f) => device.supportsFeature(f))) {
+        this.featureAccessories.push({ feature, accessory: companion(`feature-${feature}`, names[feature], matter.deviceTypes.OnOffOutlet, {
+          clusters: { onOff: { onOff: device.getFeature(feature) } },
+          handlers: {
+            onOff: {
+              on: () => this.serial(() => this.setFeature(feature, true)),
+              off: () => this.serial(() => this.setFeature(feature, false)),
+            },
+          },
+        }) });
+      }
+      if (device.supportsDemandControl()) {
+        if (device.isDemandControlOn()) {
+          this.demandLimit = device.getDemandLimit();
+        }
+        this.powerLimitAccessory = companion('power-limit', names.powerLimit, matter.deviceTypes.DimmableLight, {
+          clusters: {
+            onOff: { onOff: device.isDemandControlOn() },
+            levelControl: { currentLevel: toLevel(this.demandLimitShown()), minLevel: 1, maxLevel: MAX_LEVEL },
+          },
+          handlers: {
+            onOff: {
+              on: () => this.serial(() => this.setDemandControl(true)),
+              off: () => this.serial(() => this.setDemandControl(false)),
+            },
+            levelControl: {
+              moveToLevel: ({ level }) => this.serial(() => this.setDemandLevel(level)),
+              moveToLevelWithOnOff: ({ level }) => this.serial(() => this.setDemandLevel(level)),
+            },
+          },
+        });
+      }
+    }
+
+    // A switch per zone in use (climateZoneSwitches), named "<unit> <zone>".
+    if (platform.isZoneSwitchesEnabled(device.IP)) {
+      device.getZones().forEach((zone, index) => {
+        if (!isZoneInUse(zone)) {
+          return;
+        }
+        this.zoneAccessories.push(companion(`zone-${index}`, zone.name, matter.deviceTypes.OnOffOutlet, {
+          clusters: { onOff: { onOff: zone.on } },
+          handlers: {
+            onOff: {
+              on: () => this.serial(() => this.setZone(index, true)),
+              off: () => this.serial(() => this.setZone(index, false)),
+            },
+          },
+        }));
+      });
+    }
+  }
+
+  // Whether this launch's companions of `role` reflect the unit, so a cached
+  // one it did not build is gone for good: true for the roles decided by the
+  // unit's static capabilities, false while the zone list or the demand
+  // control state could not be read. The sensors keep their cached
+  // accessories either way, as before.
+  public decides(role: string): boolean {
+    if (role.startsWith('zone-')) {
+      return this.device.isCapabilityKnown('zones');
+    }
+    if (role === 'power-limit') {
+      return this.device.isCapabilityKnown('demandControl');
+    }
+    return role === 'fan' || role.startsWith('feature-');
+  }
+
+  // Whether the energy reading is settled (see DaikinDevice.prepareEnergy);
+  // until then a cached endpoint is not rebuilt over it.
+  public get meteringKnown(): boolean {
+    return this.device.isCapabilityKnown('energy');
   }
 
   // Every accessory of this unit, for registration.
   public get accessories(): MatterAccessory[] {
-    return [this.accessory, this.fanAccessory, this.humidityAccessory, this.outdoorAccessory, this.swingAccessory]
+    return [this.accessory, this.fanAccessory, this.humidityAccessory, this.outdoorAccessory, this.swingAccessory,
+      ...this.featureAccessories.map(({ accessory }) => accessory), this.powerLimitAccessory, ...this.zoneAccessories]
       .filter((accessory): accessory is MatterAccessory => accessory !== undefined);
   }
 
@@ -347,7 +452,6 @@ export default class ClimateMatterAccessory {
     const device = this.device;
     const power = device.getPowerStatus();
     const mode = device.getOperationMode();
-    const indoor = device.getIndoorTemperature();
     const shown = this.platform.roomTemperature(device);
     const outdoor = device.supportsOutdoorTemperature() ? device.getOutdoorTemperature() : NaN;
 
@@ -372,12 +476,10 @@ export default class ClimateMatterAccessory {
     }
 
     // Heating/cooling/idle exactly as ClimateAccessory derives the HomeKit
-    // CurrentHeaterCoolerState: from the room vs the target temperature.
-    const target = device.getTargetTemperature();
-    const heating = power && Number.isFinite(indoor) && indoor < target
-      && (mode === CLIMATE_MODE_AUTO || mode === CLIMATE_MODE_HEATING);
-    const cooling = power && Number.isFinite(indoor) && indoor > target
-      && (mode === CLIMATE_MODE_AUTO || mode === CLIMATE_MODE_COOLING);
+    // CurrentHeaterCoolerState (DaikinDevice.getActivity).
+    const activity = power ? device.getActivity() : 'idle';
+    const heating = activity === 'heating';
+    const cooling = activity === 'cooling';
 
     return {
       localTemperature: Number.isFinite(shown) ? toMatterTemp(shown) : null,
@@ -414,6 +516,11 @@ export default class ClimateMatterAccessory {
     return { fanMode, percentSetting: percent, percentCurrent: percent };
   }
 
+  // The cap while demand control is on, else the one it comes back on with.
+  private demandLimitShown(): number {
+    return this.device.isDemandControlOn() ? this.device.getDemandLimit() : this.demandLimit;
+  }
+
   private humidityState(): Record<string, unknown> {
     const humidity = this.device.getIndoorHumidity();
     return { measuredValue: Number.isFinite(humidity) ? Math.round(humidity * 100) : null };
@@ -444,7 +551,9 @@ export default class ClimateMatterAccessory {
       this.lastFanStep = step;
     }
     this.update('thermostat', this.thermostatState());
-    this.update('fanControl', this.fanState(), this.fanAccessory.UUID);
+    if (this.fanAccessory) {
+      this.update('fanControl', this.fanState(), this.fanAccessory.UUID);
+    }
     if (this.humidityAccessory) {
       this.update('relativeHumidityMeasurement', this.humidityState(), this.humidityAccessory.UUID);
     }
@@ -455,9 +564,20 @@ export default class ClimateMatterAccessory {
     if (this.swingAccessory) {
       this.update('onOff', { onOff: this.isSwinging() }, this.swingAccessory.UUID);
     }
-    if (this.metered) {
+    if (this.powerMetered) {
       this.update('electricalPowerMeasurement', { activePower: this.activePower() });
     }
+    for (const { feature, accessory } of this.featureAccessories) {
+      this.update('onOff', { onOff: this.device.getFeature(feature) }, accessory.UUID);
+    }
+    if (this.powerLimitAccessory) {
+      this.update('onOff', { onOff: this.device.isDemandControlOn() }, this.powerLimitAccessory.UUID);
+      this.update('levelControl', { currentLevel: toLevel(this.demandLimitShown()) }, this.powerLimitAccessory.UUID);
+    }
+    const zones = this.device.getZones();
+    this.zoneAccessories.forEach((accessory, index) => {
+      this.update('onOff', { onOff: zones[index]?.on ?? false }, accessory.UUID);
+    });
   }
 
   // Fetch the energy history once before registration so the first
@@ -595,5 +715,32 @@ export default class ClimateMatterAccessory {
     }
     await this.powerOn();
     await this.setFanStep(clamp(Math.round(percent * FAN_STEPS / 100), [1, FAN_STEPS]));
+  }
+
+  private async setFeature(feature: DaikinFeature, on: boolean) {
+    if (this.device.getFeature(feature) !== on) {
+      check(await this.device.setFeature(feature, on));
+    }
+  }
+
+  // Off resets the unit's cap to 100 %, so on restores the last cap set.
+  private async setDemandControl(on: boolean) {
+    if (this.device.isDemandControlOn() !== on) {
+      check(await this.device.setDemandControl(on, this.demandLimit));
+    }
+  }
+
+  private async setDemandLevel(level: number) {
+    const percent = fromLevel(level);
+    this.demandLimit = percent;
+    if (!this.device.isDemandControlOn() || this.device.getDemandLimit() !== percent) {
+      check(await this.device.setDemandControl(true, percent));
+    }
+  }
+
+  private async setZone(index: number, on: boolean) {
+    if ((this.device.getZones()[index]?.on ?? false) !== on) {
+      check(await this.device.setZone(index, on));
+    }
   }
 }

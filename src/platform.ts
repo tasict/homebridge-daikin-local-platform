@@ -125,6 +125,18 @@ export default class DaikinPlatform implements DynamicPlatformPlugin {
     return this.configListHas(this.platformConfig.climateMatter, ip) ? 'matter' : 'hap';
   }
 
+  // True when the unit gets its feature switches and power cap dimmer
+  // (climateFeatureSwitches), over HomeKit and Matter.
+  isFeatureSwitchesEnabled(ip: string | undefined): boolean {
+    return this.configListHas(this.platformConfig.climateFeatureSwitches, ip);
+  }
+
+  // True when the unit gets a switch per zone (climateZoneSwitches), over
+  // HomeKit and Matter.
+  isZoneSwitchesEnabled(ip: string | undefined): boolean {
+    return this.configListHas(this.platformConfig.climateZoneSwitches, ip);
+  }
+
   // True when the unit gets a separate Matter swing switch (climateMatterSwing).
   isMatterSwingEnabled(ip: string | undefined): boolean {
     return this.configListHas(this.platformConfig.climateMatterSwing, ip);
@@ -145,7 +157,8 @@ export default class DaikinPlatform implements DynamicPlatformPlugin {
   // The temperature a unit's tile shows: the indoor reading, or with
   // climateSetpointAsTemperature the setpoint — the current mode's target,
   // else (fan and dry have none) the cooling one. Heating/cooling status
-  // still follows the indoor reading, which is what the unit acts on.
+  // still follows the unit (DaikinDevice.getActivity: its compressor, else
+  // the indoor reading).
   roomTemperature(device: DaikinDevice): number {
     if (!this.configListHas(this.platformConfig.climateSetpointAsTemperature, device.IP)) {
       return device.getIndoorTemperature();
@@ -181,7 +194,7 @@ export default class DaikinPlatform implements DynamicPlatformPlugin {
     const matterClimates: ClimateMatterAccessory[] = [];
     const names = getServiceNames(this.platformConfig.language);
 
-    await this.daikinLocalAPI.fetchDevices(this.platformConfig.climateIPs, climateKeys).then((devices) => {
+    await this.daikinLocalAPI.fetchDevices(this.platformConfig.climateIPs, climateKeys).then(async (devices) => {
 
       for(let i = 0; i < devices.length; i++) {
 
@@ -198,6 +211,7 @@ export default class DaikinPlatform implements DynamicPlatformPlugin {
             // Homebridge rebuilds no Matter endpoint or handler from its cache:
             // every unit is registered again on each launch (pairing and
             // attribute state survive).
+            await devices[i].prepareEnergy();
             const climate = new ClimateMatterAccessory(this, devices[i]);
             this.log.info(`${this.matterAccessories.has(climate.UUID) ? 'Restoring' : 'Adding'} Matter accessory `
               + `'${climate.accessory.displayName}' (${devices[i].getMacAddress()}).`);
@@ -242,7 +256,7 @@ export default class DaikinPlatform implements DynamicPlatformPlugin {
             this.log.info(`Adding accessory '${devices[i].getDeviceName()}' (${devices[i].getMacAddress()}).`);
             // The accessory does not yet exist, so we need to create it
             const accessory = new this.api.platformAccessory<DaikinAccessoryContext>(
-              devices[i].getDeviceName(), uuid);
+              devices[i].getDeviceName() || names.airConditioner, uuid);
   
             // Store a copy of the device object in the `accessory.context` property,
             // which can be used to store any data about the accessory you may need.
@@ -277,7 +291,7 @@ export default class DaikinPlatform implements DynamicPlatformPlugin {
       await this.registerMatterClimates(matterClimates);
     }
 
-    await this.reconcileProtocolSwitches();
+    await this.reconcileProtocolSwitches(matterClimates);
 
     // A cached accessory no unit answered for is stale once its IP left the
     // config, or when another unit answers at that IP (adapter replaced); a
@@ -318,8 +332,9 @@ export default class DaikinPlatform implements DynamicPlatformPlugin {
     // (e.g. cooling-only toggled), make Homebridge rebuild it.
     for (const climate of climates) {
       const cached = this.matterAccessories.get(climate.UUID);
-      if (cached && thermostatFeatureSignature(cached.clusters) !== thermostatFeatureSignature(climate.accessory.clusters)) {
-        this.log.info(`Rebuilding Matter accessory '${cached.displayName}' because its heating/cooling modes changed.`);
+      const metering = climate.meteringKnown;
+      if (cached && thermostatFeatureSignature(cached.clusters, metering) !== thermostatFeatureSignature(climate.accessory.clusters, metering)) {
+        this.log.info(`Rebuilding Matter accessory '${cached.displayName}' because its heating/cooling modes or metering changed.`);
         climate.composeThermostat();
       }
     }
@@ -345,7 +360,7 @@ export default class DaikinPlatform implements DynamicPlatformPlugin {
   // Drop the cached accessory of the protocol a unit no longer uses, so it
   // does not show up twice. Keyed by the configured IP, not by whether the
   // unit answered, so a unit that is offline at startup keeps its accessory.
-  private async reconcileProtocolSwitches() {
+  private async reconcileProtocolSwitches(matterClimates: ClimateMatterAccessory[]) {
 
     for (const cachedAccessory of [...this.accessories]) {
       const ip = cachedAccessory.context.device?.IP;
@@ -363,18 +378,30 @@ export default class DaikinPlatform implements DynamicPlatformPlugin {
       return;
     }
 
+    // What the units that answered registered now: any other cached
+    // accessory of theirs, of a role this launch's build decides
+    // (ClimateMatterAccessory.decides), is one the unit no longer offers (a
+    // feature or zone it stopped reporting, a fan it cannot set).
+    const registered = new Set(matterClimates.flatMap((m) => m.accessories.map((a) => a.UUID)));
+    const climateByMac = new Map(matterClimates.map((m) => [m.accessory.context?.mac, m]));
+
     for (const cached of this.matterAccessories.values()) {
       const ip = cached.context?.ip as string | undefined;
-      // The unit's companion accessories (fan, sensors, swing) go with it;
-      // swing and the outdoor sensor also when their option says so.
-      const role = cached.context?.role;
+      // The unit's companion accessories (fan, sensors, swing, features,
+      // zones) go with it; the optional ones also when their option says so.
+      const role = String(cached.context?.role ?? '');
       const wanted = role === 'swing' ? this.isMatterSwingEnabled(ip)
-        : role === 'outdoor' ? this.outdoorSensorMode(ip) !== 'hidden' : true;
-      if (wanted && this.resolveProtocol(ip) !== 'hap' && this.configListHas(this.platformConfig.climateIPs, ip)) {
+        : role === 'outdoor' ? this.outdoorSensorMode(ip) !== 'hidden'
+          : role.startsWith('feature-') || role === 'power-limit' ? this.isFeatureSwitchesEnabled(ip)
+            : role.startsWith('zone-') ? this.isZoneSwitchesEnabled(ip) : true;
+      const climate = climateByMac.get(cached.context?.mac);
+      const offered = !climate || registered.has(cached.UUID) || !climate.decides(role);
+      if (wanted && offered && this.resolveProtocol(ip) !== 'hap' && this.configListHas(this.platformConfig.climateIPs, ip)) {
         continue;
       }
       this.log.info(`Removing Matter accessory '${cached.displayName}' because `
-        + (wanted ? 'it is no longer published over Matter.' : 'its option in the unit\'s settings is off.'));
+        + (!wanted ? 'its option in the unit\'s settings is off.'
+          : !offered ? 'the unit no longer offers it.' : 'it is no longer published over Matter.'));
       try {
         await this.api.matter.unregisterPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, [cached]);
       }

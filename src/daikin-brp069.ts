@@ -1,7 +1,10 @@
 import axios from 'axios';
 
 import {
+  DaikinCapability,
   DaikinDevice,
+  DaikinFeature,
+  EnergyHistory,
   CLIMATE_MODE_FAN,
   CLIMATE_MODE_HEATING,
   CLIMATE_MODE_COOLING,
@@ -30,10 +33,36 @@ export const RESOURCE_CONTROL_INFO = 'aircon/get_control_info';
 export const RESOURCE_SENSOR_INFO = 'aircon/get_sensor_info';
 export const RESOURCE_MODEL_INFO = 'aircon/get_model_info';
 export const RESOURCE_SET_CONTROL = 'aircon/set_control_info';
+const RESOURCE_SET_SPECIAL_MODE = 'aircon/set_special_mode';
+const RESOURCE_SET_LED = 'common/set_led';
+const RESOURCE_DEMAND_CONTROL = 'aircon/get_demand_control';
+const RESOURCE_SET_DEMAND_CONTROL = 'aircon/set_demand_control';
+const RESOURCE_WEEK_POWER = 'aircon/get_week_power';
+const RESOURCE_YEAR_POWER = 'aircon/get_year_power';
+const RESOURCE_DATETIME = 'common/get_datetime';
+const RESOURCE_NOTIFY_DATETIME = 'common/notify_date_time';
 
 // basic_info and model_info never change; fetched once and kept in _Response.
 const STATIC_RESOURCES = [RESOURCE_BASIC_INFO, RESOURCE_MODEL_INFO];
 const INFO_RESOURCES = [RESOURCE_CONTROL_INFO, RESOURCE_SENSOR_INFO];
+
+// Special modes in get_control_info's `adv`, '/'-joined ('2/13' = Powerful
+// with Streamer); set through set_special_mode — Powerful and Econo by
+// spmode_kind, Streamer by its own flag (pydaikin's set_advanced_mode and
+// set_streamer). Units whose control info has `adv` support them (the
+// model_info en_spmode flag is not reliable: 0 on units reporting adv=13).
+const ADV_CODE_BY_FEATURE: Partial<Record<DaikinFeature, string>> = {
+  powerful: '2',
+  econo: '12',
+  streamer: '13',
+};
+const SPMODE_KIND_BY_FEATURE: Partial<Record<DaikinFeature, string>> = {
+  powerful: '1',
+  econo: '2',
+};
+
+// Demand control caps are set in steps of 5 %.
+const DEMAND_LIMIT_STEP = 5;
 
 // A set_control_info is built from these get_control_info fields; without
 // them a command would carry e.g. mode=undefined.
@@ -113,6 +142,15 @@ export class DaikinBRP069Device extends DaikinDevice {
   // refused and the rounded value taken instead. Not persisted: after a
   // restart the first refused half degree is retried again.
   private _setpointStep: 'unknown' | 'half' | 'whole' = 'unknown';
+
+  // Whether the unit reports its consumption history: probed once, with the
+  // first query (see probeEnergy).
+  private _energySupported: boolean | undefined;
+
+  // A compressor frequency of 0 only counts as stopped once the unit was
+  // seen reporting a running one: an adapter could report 0 for a reading
+  // it does not have.
+  private _compressorSeenRunning = false;
 
   // A command is four requests (read, set, then the status read-back) and
   // these adapters answer in ~100 ms; at 500 ms HomeKit gave up (issue #21).
@@ -293,9 +331,66 @@ export class DaikinBRP069Device extends DaikinDevice {
       this._Response[resource] = values;
     }
 
+    // Optional resources: a failure drops the feature, never the query.
+    for (const resource of this.optionalResources()) {
+      try {
+        this._Response[resource] = await this.getResource(resource);
+      }
+      catch(e) {
+        this.log.debug(`Daikin - queryDevice('${this._IP}'): optional '/${resource}' failed: ${this.describeRequestError(e)}`);
+        this._Response[resource] = undefined;
+      }
+    }
+
+    if (this.getNumber(RESOURCE_SENSOR_INFO, 'cmpfreq') > 0) {
+      this._compressorSeenRunning = true;
+    }
+
     this._lastUpdateTimestamp = Date.now();
 
     return this._Response;
+  }
+
+  // Resources read with every query when the unit has the feature.
+  protected optionalResources(): string[] {
+    return this.getValue(RESOURCE_MODEL_INFO, 'dmnd') === '1' ? [RESOURCE_DEMAND_CONTROL] : [];
+  }
+
+  public async prepareEnergy(): Promise<void> {
+    if (this._energySupported === undefined) {
+      this._energySupported = await this.probeEnergy();
+    }
+  }
+
+  // Whether the unit answers the consumption history: undefined when it
+  // could not be reached, so the next launch asks again. A refusal (ret not
+  // OK, an HTTP error status) is an answer. DaikinAirBaseDevice overrides
+  // this: its firmware has no power endpoints.
+  protected async probeEnergy(): Promise<boolean | undefined> {
+    try {
+      const history = await this.readEnergyHistory();
+      this.log.debug(`Daikin - prepareEnergy('${this._IP}'): energy history ${history ? '' : 'not '}available`);
+      return history !== undefined;
+    }
+    catch(e) {
+      this.log.debug(`Daikin - prepareEnergy('${this._IP}'): ${this.describeRequestError(e)}`);
+      return axios.isAxiosError(e) && e.response !== undefined ? false : undefined;
+    }
+  }
+
+  public isCapabilityKnown(capability: DaikinCapability): boolean {
+    switch (capability) {
+      case 'energy':
+        return this._energySupported !== undefined;
+      // model_info is stored empty when its read fails, so only an explicit
+      // dmnd decides; with dmnd=1, the demand control read must have answered.
+      case 'demandControl': {
+        const dmnd = this.getValue(RESOURCE_MODEL_INFO, 'dmnd');
+        return dmnd !== undefined && (dmnd !== '1' || this._Response[RESOURCE_DEMAND_CONTROL] !== undefined);
+      }
+      default:
+        return true;
+    }
   }
 
   // Guidance shown when the plain-HTTP BRP069 probe matched but the control
@@ -557,6 +652,198 @@ export class DaikinBRP069Device extends DaikinDevice {
     }
 
     return await this.sendControl({ 'f_rate': rate });
+  }
+
+  // Compressor frequency (sensor_info cmpfreq): 0 = stopped. A running one
+  // is not reported: nothing says whether the outdoor unit serves other
+  // indoor units too.
+  public getCompressorState(): 'running' | 'stopped' | undefined {
+    return this._compressorSeenRunning && this.getNumber(RESOURCE_SENSOR_INFO, 'cmpfreq') === 0 ? 'stopped' : undefined;
+  }
+
+  // Special modes (control info `adv`) and the adapter's status light
+  // (basic_info `led`, on adapters whose light can be switched).
+  public supportsFeature(feature: DaikinFeature): boolean {
+    if (feature === 'led') {
+      return this.getValue(RESOURCE_BASIC_INFO, 'led') !== undefined;
+    }
+    return ADV_CODE_BY_FEATURE[feature] !== undefined && this.getValue(RESOURCE_CONTROL_INFO, 'adv') !== undefined;
+  }
+
+  public getFeature(feature: DaikinFeature): boolean {
+    if (feature === 'led') {
+      return this.getValue(RESOURCE_BASIC_INFO, 'led') === '1';
+    }
+    const code = ADV_CODE_BY_FEATURE[feature];
+    return code !== undefined && (this.getValue(RESOURCE_CONTROL_INFO, 'adv') ?? '').split('/').includes(code);
+  }
+
+  public async setFeature(feature: DaikinFeature, on: boolean): Promise<boolean> {
+
+    if (!this.supportsFeature(feature)) {
+      this.log.debug(`Daikin - setFeature(${feature}, ${on}): not supported by '${this._IP}'`);
+      return false;
+    }
+
+    const value = on ? '1' : '0';
+    const kind = SPMODE_KIND_BY_FEATURE[feature];
+    const [path, params] = feature === 'led' ? [RESOURCE_SET_LED, { 'led': value }]
+      : kind !== undefined ? [RESOURCE_SET_SPECIAL_MODE, { 'spmode_kind': kind, 'set_spmode': value }]
+        : [RESOURCE_SET_SPECIAL_MODE, { 'en_streamer': value }];
+
+    const ok = await this.sendSetting(path, params);
+
+    // basic_info is only read once: keep its LED state in step.
+    if (ok && feature === 'led' && this._Response[RESOURCE_BASIC_INFO]) {
+      this._Response[RESOURCE_BASIC_INFO]['led'] = value;
+    }
+
+    return ok;
+  }
+
+  // Demand control (model_info dmnd=1): get_demand_control's en_demand and
+  // max_pow (percent). Switching it off resets the cap to 100 %, so it is
+  // switched on together with a cap, in manual mode (mode 0).
+  public supportsDemandControl(): boolean {
+    return this.getValue(RESOURCE_DEMAND_CONTROL, 'en_demand') !== undefined;
+  }
+
+  public isDemandControlOn(): boolean {
+    return this.getValue(RESOURCE_DEMAND_CONTROL, 'en_demand') === '1';
+  }
+
+  public getDemandLimit(): number {
+    const limit = this.getNumber(RESOURCE_DEMAND_CONTROL, 'max_pow');
+    return Number.isFinite(limit) ? limit : 100;
+  }
+
+  public async setDemandControl(on: boolean, percent?: number): Promise<boolean> {
+
+    if (!this.supportsDemandControl()) {
+      this.log.debug(`Daikin - setDemandControl(${on}, ${percent}): not supported by '${this._IP}'`);
+      return false;
+    }
+
+    if (!on) {
+      return await this.sendSetting(RESOURCE_SET_DEMAND_CONTROL, { 'en_demand': '0' });
+    }
+
+    const wanted = percent ?? this.getDemandLimit();
+    const limit = Math.min(100, Math.max(DEMAND_LIMIT_STEP, Math.round(wanted / DEMAND_LIMIT_STEP) * DEMAND_LIMIT_STEP));
+
+    return await this.sendSetting(RESOURCE_SET_DEMAND_CONTROL, { 'en_demand': '1', 'mode': '0', 'max_pow': String(limit) });
+  }
+
+  // A one-shot set_* request outside set_control_info: true on ret=OK, a
+  // refusal is logged; the status is read back either way.
+  private async sendSetting(path: string, params: Record<string, string>): Promise<boolean> {
+
+    try {
+      const ret = (await this.getFields(path, params))?.['ret'] ?? '';
+
+      if (ret === 'OK') {
+        this.log.debug(`Daikin - ${path}('${this._IP}'): '${JSON.stringify(params)}' : OK`);
+      }
+      else {
+        this.log.warn(`Daikin: ${this._IP}: the unit refused the command (ret=${ret || 'missing'}): /${path} ${JSON.stringify(params)}`);
+      }
+
+      await this.fetchDeviceStatus(true);
+
+      return ret === 'OK';
+    }
+    catch(e) {
+      this.log.debug(`Daikin - ${path}('${this._IP}'): Error: '${e}'`);
+    }
+
+    return false;
+  }
+
+  public supportsEnergyMeasurement(): boolean {
+    return this._energySupported === true;
+  }
+
+  // The consumption history: get_week_power (Wh per day, today last, plus
+  // today's runtime) and get_year_power (kWh per month). The unit's day
+  // boundary follows its own clock (get_datetime `cur`), so its UTC offset is
+  // read off that. Adapters without a cloud connection never set their clock
+  // and refuse the power requests until it is (sta=0); like pydaikin, the
+  // clock is then set from the host, in UTC.
+  public async fetchEnergyHistory(): Promise<EnergyHistory | undefined> {
+
+    try {
+      return await this.readEnergyHistory();
+    }
+    catch(e) {
+      this.log.debug(`Daikin - fetchEnergyHistory('${this._IP}'): Error: '${this.describeRequestError(e)}'`);
+    }
+
+    return undefined;
+  }
+
+  // fetchEnergyHistory, throwing request errors.
+  private async readEnergyHistory(): Promise<EnergyHistory | undefined> {
+
+    // An adapter without a clock endpoint still has its history, dated in
+    // the host's time zone.
+    const readClock = () => this.getResource(RESOURCE_DATETIME, { 'cur': '' }).catch((e) => {
+      if (axios.isAxiosError(e) && e.response !== undefined) {
+        return undefined;
+      }
+      throw e;
+    });
+
+    let clock = await readClock();
+
+    if (clock?.['sta'] === '0') {
+      const now = new Date();
+      const pad = (n: number) => String(n).padStart(2, '0');
+      this.log.info(`Daikin: ${this._IP}: the adapter's clock is not set (it reports no energy without one); setting it from this host.`);
+      await this.getResource(RESOURCE_NOTIFY_DATETIME, {
+        'date': `${now.getUTCFullYear()}/${pad(now.getUTCMonth() + 1)}/${pad(now.getUTCDate())}`,
+        'zone': 'GMT',
+        'time': `${pad(now.getUTCHours())}:${pad(now.getUTCMinutes())}:${pad(now.getUTCSeconds())}`,
+      });
+      clock = await readClock();
+    }
+
+    const week = await this.getResource(RESOURCE_WEEK_POWER);
+    const dailyWh = this.numberList(week?.['datas']);
+
+    if (!week || dailyWh.length === 0) {
+      this.log.debug(`Daikin - fetchEnergyHistory('${this._IP}'): no week power data`);
+      return undefined;
+    }
+
+    const year = await this.getResource(RESOURCE_YEAR_POWER);
+
+    return {
+      todayRuntimeMinutes: parseInt(week['today_runtime'] ?? '', 10) || 0,
+      dailyWh,
+      thisYearKWh: this.numberList(year?.['this_year']),
+      previousYearKWh: this.numberList(year?.['previous_year']),
+      utcOffsetMinutes: clock?.['sta'] !== '0' ? this.clockOffsetMinutes(clock?.['cur']) : undefined,
+    };
+  }
+
+  // '5700/4000/...' -> [5700, 4000, ...]; [] when absent or not numeric.
+  private numberList(value: string | undefined): number[] {
+    const list = (value ?? '').split('/').map((entry) => parseFloat(entry));
+    return list.every((entry) => Number.isFinite(entry)) && value ? list : [];
+  }
+
+  // The adapter clock's offset from UTC ('2023/8/27 21:54:1', its wall
+  // time), rounded to 15 minutes; undefined when unreadable.
+  private clockOffsetMinutes(cur: string | undefined): number | undefined {
+    const match = /^(\d+)\/(\d+)\/(\d+) (\d+):(\d+):(\d+)$/.exec(cur ?? '');
+    if (!match) {
+      return undefined;
+    }
+    const [year, month, day, hour, minute, second] = match.slice(1).map((part) => parseInt(part, 10));
+    const wall = Date.UTC(year, month - 1, day, hour, minute, second);
+    const offset = Math.round((wall - Date.now()) / 900000) * 15;
+    // A clock further off than any time zone is wrong, not a zone.
+    return Math.abs(offset) <= 14 * 60 ? offset : undefined;
   }
 
   // Commands run one at a time, so none reads the control info another is

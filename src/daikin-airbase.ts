@@ -11,14 +11,20 @@ import {
   CLIMATE_FAN_SPEED_3,
   CLIMATE_FAN_SPEED_4,
   CLIMATE_FAN_SPEED_5,
+  DaikinCapability,
+  DaikinZone,
 } from './daikin-device';
 
 import {
   DaikinBRP069Device,
+  RESOURCE_BASIC_INFO,
   RESOURCE_CONTROL_INFO,
   RESOURCE_MODEL_INFO,
   RESOURCE_SENSOR_INFO,
 } from './daikin-brp069';
+
+const RESOURCE_ZONE_SETTING = 'aircon/get_zone_setting';
+const RESOURCE_SET_ZONE_SETTING = 'aircon/set_zone_setting';
 
 // AirBase (BRP15B61) adapters, common on Australian ducted systems. Same
 // query-string protocol as BRP069 but with every path under a `skyfi/`
@@ -57,6 +63,16 @@ const AIRBASE_F_RATE_BY_FAN_SPEED_CODE: Record<string, string> = {
   [CLIMATE_FAN_SPEED_1]: '1',
   [CLIMATE_FAN_SPEED_2]: '1',
   [CLIMATE_FAN_SPEED_3]: '3',
+  [CLIMATE_FAN_SPEED_4]: '5',
+  [CLIMATE_FAN_SPEED_5]: '5',
+};
+
+// Units with two speeds (frate_steps=2) have low and high only.
+const AIRBASE_F_RATE_BY_FAN_SPEED_CODE_2_STEPS: Record<string, string> = {
+  [CLIMATE_FAN_SPEED_SLIENT]: '1',
+  [CLIMATE_FAN_SPEED_1]: '1',
+  [CLIMATE_FAN_SPEED_2]: '1',
+  [CLIMATE_FAN_SPEED_3]: '5',
   [CLIMATE_FAN_SPEED_4]: '5',
   [CLIMATE_FAN_SPEED_5]: '5',
 };
@@ -111,6 +127,116 @@ export class DaikinAirBaseDevice extends DaikinBRP069Device {
     return false;
   }
 
+  // No energy endpoints on the AirBase firmware (pydaikin reads none).
+  protected async probeEnergy(): Promise<boolean> {
+    return false;
+  }
+
+  // The zone list is an optional read: unknown until it has been answered,
+  // unless the unit reports that it has no zones.
+  public isCapabilityKnown(capability: DaikinCapability): boolean {
+    if (capability === 'zones') {
+      return this._Response[RESOURCE_ZONE_SETTING] !== undefined || this.capability('en_zone') === '0';
+    }
+    return super.isCapabilityKnown(capability);
+  }
+
+  protected optionalResources(): string[] {
+    return [...super.optionalResources(), RESOURCE_ZONE_SETTING];
+  }
+
+  // A capability flag, wherever the firmware reports it (model_info on the
+  // units pydaikin was written against).
+  private capability(key: string): string | undefined {
+    return [RESOURCE_MODEL_INFO, RESOURCE_BASIC_INFO, RESOURCE_CONTROL_INFO]
+      .map((resource) => this.getValue(resource, key))
+      .find((value) => value !== undefined);
+  }
+
+  // Fan speed is fixed on units with en_frate=0 and set by the zone dampers
+  // on linear-zone systems (en_linear_zone=1); en_frate_auto=0 means no
+  // automatic speed (pydaikin's support_fan_rate / fan_rate).
+  public supportsFanSpeedControl(): boolean {
+    return this.capability('en_frate') !== '0' && this.capability('en_linear_zone') !== '1';
+  }
+
+  public supportsFanSpeedAuto(): boolean {
+    return this.supportsFanSpeedControl() && this.capability('en_frate_auto') !== '0';
+  }
+
+  // Zones: get_zone_setting's zone_name and zone_onoff, ';'-separated and
+  // percent-encoded; en_zone, when reported, is how many are in use.
+  public getZones(): DaikinZone[] {
+    const names = this.zoneList('zone_name');
+    const states = this.zoneList('zone_onoff');
+    const count = parseInt(this.capability('en_zone') ?? '', 10);
+    const zones = names.map((name, index) => ({
+      name: name.replace(/^[\s+,]+|[\s+,]+$/g, '') || `Zone ${index + 1}`,
+      on: states[index] === '1',
+    }));
+    return Number.isFinite(count) && count >= 0 ? zones.slice(0, count) : zones;
+  }
+
+  private zoneList(key: string, source?: Record<string, string>): string[] {
+    const raw = source ? source[key] : this.getValue(RESOURCE_ZONE_SETTING, key);
+    if (!raw) {
+      return [];
+    }
+    let decoded = raw;
+    try {
+      decoded = decodeURIComponent(raw);
+    }
+    catch(e) {
+      // Keep the raw text.
+    }
+    return decoded.split(';');
+  }
+
+  // set_zone_setting takes the whole list back: zone_name exactly as the unit
+  // sent it (re-encoding it turns %20 into %2520, as pydaikin found) and the
+  // new states percent-encoded like pydaikin sends them. Both go into the
+  // path, so the request layer does not encode them again.
+  public async setZone(index: number, on: boolean): Promise<boolean> {
+
+    try {
+      const current = await this.getResource(RESOURCE_ZONE_SETTING);
+      const states = current ? this.zoneList('zone_onoff', current) : [];
+
+      if (!current || current['zone_name'] === undefined || index < 0 || index >= states.length) {
+        this.log.debug(`Daikin - setZone(${index}, ${on}): no such zone on '${this._IP}'`);
+        return false;
+      }
+
+      states[index] = on ? '1' : '0';
+      const params: [string, string][] = [
+        ['zone_name', current['zone_name']],
+        ['zone_onoff', encodeURIComponent(states.join(';')).toLowerCase()],
+      ];
+      // Units with per-zone setpoints expect them back too.
+      for (const key of ['lztemp_c', 'lztemp_h']) {
+        if (current[key] !== undefined) {
+          params.push([key, current[key]]);
+        }
+      }
+
+      const path = `${RESOURCE_SET_ZONE_SETTING}?${params.map(([key, value]) => `${key}=${value}`).join('&')}`;
+      const ret = (await this.getFields(path))?.['ret'] ?? '';
+
+      if (ret !== 'OK') {
+        this.log.warn(`Daikin: ${this._IP}: the unit refused the command (ret=${ret || 'missing'}): /${path}`);
+      }
+
+      await this.fetchDeviceStatus(true);
+
+      return ret === 'OK';
+    }
+    catch(e) {
+      this.log.debug(`Daikin - setZone('${this._IP}'): Error: '${e}'`);
+    }
+
+    return false;
+  }
+
   // Fan-speed auto lives in the separate f_auto flag, not in f_rate.
   public getFanSpeed(): string {
 
@@ -125,12 +251,18 @@ export class DaikinAirBaseDevice extends DaikinBRP069Device {
 
   public async setFanSpeed(speed: string): Promise<boolean> {
 
+    if (!this.supportsFanSpeedControl() || (speed === CLIMATE_FAN_SPEED_AUTO && !this.supportsFanSpeedAuto())) {
+      this.log.debug(`Daikin - setFanSpeed(${speed}): the unit has no such fan setting ('${this._IP}')`);
+      return false;
+    }
+
     if (speed === CLIMATE_FAN_SPEED_AUTO) {
       // Keep the current base rate (dfr<mode> memory fills f_rate) and raise the flag.
       return await this.sendControl({ 'f_auto': '1' });
     }
 
-    const rate = AIRBASE_F_RATE_BY_FAN_SPEED_CODE[speed];
+    const rate = (this.capability('frate_steps') === '2'
+      ? AIRBASE_F_RATE_BY_FAN_SPEED_CODE_2_STEPS : AIRBASE_F_RATE_BY_FAN_SPEED_CODE)[speed];
 
     if (rate === undefined) {
       this.log.debug(`Daikin - setFanSpeed(): Error: unsupported speed: '${speed}'`);

@@ -8,6 +8,7 @@ import {
 
 import {
   DaikinDevice,
+  DaikinFeature,
   EnergyHistory,
   CLIMATE_MODE_FAN,
   CLIMATE_MODE_HEATING,
@@ -19,6 +20,7 @@ import {
 import { DaikinBRP069Device } from './daikin-brp069';
 import { DaikinBRP072CDevice } from './daikin-brp072c';
 import { DaikinAirBaseDevice } from './daikin-airbase';
+import { DaikinSkyFiDevice } from './daikin-skyfi';
 
 // Shared device-facing API surface (base class, mode/fan-speed codes, tables)
 // stays importable from this module so existing imports keep working.
@@ -26,6 +28,7 @@ export * from './daikin-device';
 export { DaikinBRP069Device } from './daikin-brp069';
 export { DaikinBRP072CDevice } from './daikin-brp072c';
 export { DaikinAirBaseDevice } from './daikin-airbase';
+export { DaikinSkyFiDevice } from './daikin-skyfi';
 
 const CLIMATE_OPERATE_ON = '00';
 const CLIMATE_OPERATE_OFF = '01';
@@ -33,6 +36,35 @@ const CLIMATE_OPERATE_SETTING = '02';
 
 // Resource every climate setting is read from and written to.
 const INDOOR_STATUS = '/dsiot/edge/adr_0100.dgc_status';
+// The outdoor unit: readings (e.g. the compressor).
+const OUTDOOR_STATUS = '/dsiot/edge/adr_0200.dgc_status';
+
+// Top element below dgc_status of each status resource.
+const STATUS_ROOT: Record<string, string> = {
+  [INDOOR_STATUS]: 'e_1002',
+  [OUTDOOR_STATUS]: 'e_1003',
+};
+
+// On/off feature properties ('00' / '01'), as pydaikin's BRP084 maps them.
+// A unit has a feature when it reports the property: writes to a property
+// it lacks are acknowledged and ignored.
+// Powerful (e_1003/e_3002/p_44) and Outdoor unit quiet (p_3D) live on the
+// outdoor unit's resource. pydaikin writes them there, but on the RA units
+// tested (adapter 3.12.3) p_44 follows the remote's Powerful button while
+// every local write to it — on or off, Comfort cleared first or not — is
+// refused (rsc 4000), so neither is offered. Without Powerful there is no
+// exclusion to mirror either: the unit settles Comfort/Econo vs Powerful
+// itself, like for the remote.
+const FEATURE_PROPERTY: Partial<Record<DaikinFeature, { fr: string; group: string; pn: string }>> = {
+  econo: { fr: INDOOR_STATUS, group: 'e_3003', pn: 'p_24' },
+  comfort: { fr: INDOOR_STATUS, group: 'e_3003', pn: 'p_1D' },
+};
+
+// One write: properties grouped by element below the resource's root.
+interface StatusWrite {
+  fr: string;
+  pch: object[];
+}
 
 // Target temperature lives under a mode-dependent `pn` key inside e_1002/e_3001.
 const TARGET_TEMP_PN_BY_MODE: Record<string, string> = {
@@ -97,6 +129,25 @@ function decodeSignedLE(hex: unknown): number {
   }
   const range = Math.pow(2, hex.length * 4);
   return value >= range / 2 ? value - range : value;
+}
+
+// Unsigned little-endian integer ('0B00' = 11); NaN when not hex.
+function decodeLE(hex: unknown): number {
+  const value = decodeSignedLE(hex);
+  return value < 0 ? value + Math.pow(2, (hex as string).length * 4) : value;
+}
+
+// Hex-encoded ASCII ('4654584D...' = 'FTXM...'), padding spaces and NULs
+// trimmed; '' when absent or not hex.
+function decodeAscii(hex: unknown): string {
+  if (typeof hex !== 'string' || hex.length % 2 !== 0 || !/^[0-9A-Fa-f]*$/.test(hex)) {
+    return '';
+  }
+  let text = '';
+  for (let i = 0; i < hex.length; i += 2) {
+    text += String.fromCharCode(parseInt(hex.substring(i, i + 2), 16));
+  }
+  return text.replace(/[\0\s]+$/, '').replace(/^[\0\s]+/, '');
 }
 
 // Result code of a write: 2004 (changed) once applied, 4xxx (e.g. 4000) when
@@ -215,8 +266,11 @@ export class DaikinDsiotDevice extends DaikinDevice {
     return this.extractValue(this._Response, '/dsiot/edge.adp_i', 'reg');
   }
 
+  // The indoor unit's model name (e_A001, e.g. 'FTXM71R…') when it reports
+  // one — many units leave it blank — else the device type and its version.
   public getDeviceType(): string {
-    return this.extractValue(this._Response, '/dsiot/edge.dev_i', 'type') + this.extractValue(this._Response, '/dsiot/edge.adp_i', 'enlv');
+    return decodeAscii(this.extractValue(this._Response, INDOOR_STATUS, 'e_1002/e_A001/p_01'))
+      || this.extractValue(this._Response, '/dsiot/edge.dev_i', 'type') + this.extractValue(this._Response, '/dsiot/edge.adp_i', 'enlv');
   }
 
   public getFirmwareVersion(): string {
@@ -488,6 +542,47 @@ export class DaikinDsiotDevice extends DaikinDevice {
     return undefined;
   }
 
+  // Outdoor compressor (e_2006): p_01 is its run flag, p_04 its frequency in
+  // Hz (little-endian). The two must agree. dev_i says whether the outdoor
+  // unit serves this indoor unit alone (is_multi 0, one indoor unit).
+  public getCompressorState(): 'running' | 'stopped' | undefined {
+    const flag = this.extractValue(this._Response, OUTDOOR_STATUS, 'e_1003/e_2006/p_01');
+    const hz = decodeLE(this.extractValue(this._Response, OUTDOOR_STATUS, 'e_1003/e_2006/p_04'));
+    if (flag === '00' && (hz === 0 || Number.isNaN(hz))) {
+      return 'stopped';
+    }
+    const exclusive = this.extractValue(this._Response, '/dsiot/edge.dev_i', 'is_multi') === 0
+      && this.extractValue(this._Response, '/dsiot/edge.dev_i', 'n_inu') === 1;
+    if (flag === '01' && (hz > 0 || Number.isNaN(hz)) && exclusive) {
+      return 'running';
+    }
+    return undefined;
+  }
+
+  public supportsFeature(feature: DaikinFeature): boolean {
+    const property = FEATURE_PROPERTY[feature];
+    return property !== undefined
+      && this.extractObject(this._Response, property.fr, `${STATUS_ROOT[property.fr]}/${property.group}/${property.pn}`) !== undefined;
+  }
+
+  public getFeature(feature: DaikinFeature): boolean {
+    const property = FEATURE_PROPERTY[feature];
+    return property !== undefined
+      && this.extractValue(this._Response, property.fr, `${STATUS_ROOT[property.fr]}/${property.group}/${property.pn}`) === '01';
+  }
+
+  public async setFeature(feature: DaikinFeature, on: boolean): Promise<boolean> {
+    const property = FEATURE_PROPERTY[feature];
+    if (!property || !this.supportsFeature(feature)) {
+      this.log.debug(`Daikin - setFeature(${feature}, ${on}): not supported by '${this._IP}'`);
+      return false;
+    }
+    return await this.sendWrites([{
+      fr: property.fr,
+      pch: [{ pn: property.group, pch: [{ pn: property.pn, pv: on ? '01' : '00' }] }],
+    }]);
+  }
+
   public getMotionDetection(): boolean {
     return this.extractValue(this._Response, '/dsiot/edge/adr_0100.dgc_status', 'e_1002/e_3003/p_27') === '01';
   }
@@ -632,21 +727,32 @@ export class DaikinDsiotDevice extends DaikinDevice {
 
   }
 
-  protected async sendCommand(command: object): Promise<boolean> {
+  // A climate setting: elements below e_1002 of the indoor unit.
+  protected async sendCommand(command: object[]): Promise<boolean> {
+    return await this.sendWrites([{ fr: INDOOR_STATUS, pch: command }]);
+  }
 
-    const param = {"requests": [{"op": 3,"to": INDOOR_STATUS,"pc": {"pn": "dgc_status","pch": [{"pn": "e_1002","pch": command}]}}]};
+  // One request per status resource, all in one multireq; fails when any
+  // of them is refused (each reply carries its own rsc).
+  protected async sendWrites(writes: StatusWrite[]): Promise<boolean> {
+
+    const param = {"requests": writes.map((write) =>
+      ({"op": 3, "to": write.fr, "pc": {"pn": "dgc_status", "pch": [{"pn": STATUS_ROOT[write.fr], "pch": write.pch}]}}))};
 
     try{
 
       const response = await this.post(JSON.stringify(param));
-      const rsc = writeResult(response.data, INDOOR_STATUS);
-      const refused = isRefused(rsc);
+      const refusals = writes
+        .map((write) => ({ write, rsc: writeResult(response.data, write.fr) }))
+        .filter(({ rsc }) => isRefused(rsc));
 
       if(response.status !== 200) {
         this.log.debug(`Daikin - sendCommand('${this._IP}'): '${JSON.stringify(param)} ' : Error: Invalid response status code: '${response.status}'`);
       }
-      else if(refused) {
-        this.log.warn(`Daikin: ${this._IP}: the unit refused the command (rsc ${rsc}): ${JSON.stringify(command)}`);
+      else if(refusals.length > 0) {
+        for (const { write, rsc } of refusals) {
+          this.log.warn(`Daikin: ${this._IP}: the unit refused the command (rsc ${rsc}): ${JSON.stringify(write.pch)}`);
+        }
       }
       else {
         this.log.debug(`Daikin - sendCommand('${this._IP}'):  '${JSON.stringify(param)} ' : Response: '${JSON.stringify(response.data)}'`);
@@ -654,7 +760,7 @@ export class DaikinDsiotDevice extends DaikinDevice {
 
       await this.fetchDeviceStatus(true);
 
-      return response.status === 200 && !refused;
+      return response.status === 200 && refusals.length === 0;
 
     }
     catch(e) {
@@ -726,8 +832,15 @@ export class DaikinLocalAPI {
         new DaikinAirBaseDevice(ip, this.log),
       ];
 
-      if(key) {
+      // A configured key is a BRP072C key (13 digits; digits only, so a
+      // mistyped one still reaches the BRP072C error) or a SkyFi password,
+      // tried first unless it is all digits and then last.
+      if(key && /^\d+$/.test(key)) {
         candidates.unshift(new DaikinBRP072CDevice(ip, this.log, key));
+        candidates.push(new DaikinSkyFiDevice(ip, this.log, key));
+      }
+      else if(key) {
+        candidates.unshift(new DaikinSkyFiDevice(ip, this.log, key));
       }
 
       for(const candidate of candidates) {
