@@ -35,6 +35,19 @@ export const RESOURCE_SET_CONTROL = 'aircon/set_control_info';
 const STATIC_RESOURCES = [RESOURCE_BASIC_INFO, RESOURCE_MODEL_INFO];
 const INFO_RESOURCES = [RESOURCE_CONTROL_INFO, RESOURCE_SENSOR_INFO];
 
+// A set_control_info is built from these get_control_info fields; without
+// them a command would carry e.g. mode=undefined.
+const REQUIRED_CONTROL_KEYS = ['pow', 'mode', 'stemp'];
+
+// `ret` of a set_* request the unit refuses because of a value.
+const RET_PARAM_NG = 'PARAM NG';
+
+// Some units only take whole-degree setpoints and answer a half degree with
+// PARAM NG (as pydaikin found). Whole degrees strictly between these are
+// valid in cool, heat and auto alike, so a half degree refused in there is
+// refused for being a half degree, not for its range.
+const WHOLE_DEGREE_RETRY_RANGE = [18, 30];
+
 // Legacy `mode` codes: 0/1/7 = auto variants, 2 = dry, 3 = cool, 4 = heat, 6 = fan.
 const CLIMATE_MODE_BY_BRP069_MODE: Record<string, string> = {
   '0': CLIMATE_MODE_AUTO,
@@ -95,6 +108,12 @@ export class DaikinBRP069Device extends DaikinDevice {
   private _pendingControl: { overrides: Record<string, string>; result: Promise<boolean> } | undefined;
   private _controlQueue: Promise<unknown> = Promise.resolve();
 
+  // Setpoint resolution, learnt from setpoint changes (see applyControl):
+  // 'half' once a half degree was taken and read back, 'whole' once one was
+  // refused and the rounded value taken instead. Not persisted: after a
+  // restart the first refused half degree is retried again.
+  private _setpointStep: 'unknown' | 'half' | 'whole' = 'unknown';
+
   // A command is four requests (read, set, then the status read-back) and
   // these adapters answer in ~100 ms; at 500 ms HomeKit gave up (issue #21).
   protected requestIntervalMs(): number {
@@ -141,10 +160,9 @@ export class DaikinBRP069Device extends DaikinDevice {
     return `${e}`;
   }
 
-  // Parses the `ret=OK,pow=1,name=%4c...`-style body into a key/value map.
-  // Same tolerant regex as pydaikin's parse_response; undefined when the
-  // request was rejected (`ret` missing or not OK).
-  protected parseResponse(body: string): Record<string, string> | undefined {
+  // Parses the `ret=OK,pow=1,name=%4c...`-style body into a key/value map,
+  // `ret` included. Same tolerant regex as pydaikin's parse_response.
+  protected parseFields(body: string): Record<string, string> {
 
     const values: Record<string, string> = {};
 
@@ -152,17 +170,18 @@ export class DaikinBRP069Device extends DaikinDevice {
       values[match[1]] = match[2];
     }
 
-    if (values['ret'] !== 'OK') {
-      return undefined;
-    }
-
     return values;
   }
 
   // Transport override points: DaikinBRP072CDevice swaps these for HTTPS with
-  // an X-Daikin-uuid header and a legacy-TLS agent; everything else is shared.
+  // an X-Daikin-uuid header and a legacy-TLS agent, DaikinAirBaseDevice puts
+  // every path under skyfi/; everything else is shared.
   protected getBaseUrl(): string {
     return `http://${this._IP}`;
+  }
+
+  protected resourcePath(path: string): string {
+    return path;
   }
 
   protected getExtraHeaders(): Record<string, string> {
@@ -182,7 +201,7 @@ export class DaikinBRP069Device extends DaikinDevice {
 
     return this.request({
       method: 'get',
-      url: `${this.getBaseUrl()}/${path}${query}`,
+      url: `${this.getBaseUrl()}/${this.resourcePath(path)}${query}`,
       headers: {
         'User-Agent': USER_AGENT,
         ...this.getExtraHeaders(),
@@ -195,7 +214,9 @@ export class DaikinBRP069Device extends DaikinDevice {
     });
   }
 
-  protected async getResource(path: string, params?: Record<string, string>): Promise<Record<string, string> | undefined> {
+  // All fields of a resource, `ret` included; undefined without a text body
+  // with status 200. Throws (axios) on a non-2xx status.
+  protected async getFields(path: string, params?: Record<string, string>): Promise<Record<string, string> | undefined> {
 
     const response = await this.requestResource(path, params);
 
@@ -204,10 +225,18 @@ export class DaikinBRP069Device extends DaikinDevice {
       return undefined;
     }
 
-    const values = this.parseResponse(response.data);
+    return this.parseFields(response.data);
+  }
 
-    if (values === undefined) {
-      this.log.debug(`Daikin - getResource('${this._IP}', '${path}'): Error: device rejected request: '${response.data}'`);
+  // A resource's fields, or undefined when the request failed or the unit
+  // rejected it (`ret` missing or not OK).
+  protected async getResource(path: string, params?: Record<string, string>): Promise<Record<string, string> | undefined> {
+
+    const values = await this.getFields(path, params);
+
+    if (values !== undefined && values['ret'] !== 'OK') {
+      this.log.debug(`Daikin - getResource('${this._IP}', '${path}'): Error: device rejected request: 'ret=${values['ret']}'`);
+      return undefined;
     }
 
     return values;
@@ -510,8 +539,10 @@ export class DaikinBRP069Device extends DaikinDevice {
 
   public async setTargetTemperature(temperature: number): Promise<boolean> {
 
-    // The unit expects half-degree steps formatted with one decimal, e.g. '25.0'.
-    const stemp = (Math.round(temperature * 2) / 2).toFixed(1);
+    // The unit expects half-degree steps formatted with one decimal, e.g.
+    // '25.0'; whole degrees (rounded half up) once it refused a half degree.
+    const step = this._setpointStep === 'whole' ? 1 : 0.5;
+    const stemp = (Math.round(temperature / step) * step).toFixed(1);
 
     return await this.sendControl({ 'stemp': stemp });
   }
@@ -563,27 +594,42 @@ export class DaikinBRP069Device extends DaikinDevice {
     try {
 
       const current = await this.getResource(RESOURCE_CONTROL_INFO);
+      const missing = REQUIRED_CONTROL_KEYS.filter((key) => current?.[key] === undefined);
 
-      if (current === undefined) {
-        this.log.debug(`Daikin - sendControl('${this._IP}'): Error: could not read current control info`);
+      if (current === undefined || missing.length > 0) {
+        this.log.debug(`Daikin - sendControl('${this._IP}'): Error: could not read current control info`
+          + (current ? ` (missing ${missing.join(', ')})` : ''));
         return false;
       }
 
       const values = this.mergeControlValues(current, overrides);
-      const params = this.buildControlParams(current, values);
+      let params = this.buildControlParams(current, values);
+      let ret = await this.setControl(params);
+      let retried = false;
 
-      const response = await this.getResource(RESOURCE_SET_CONTROL, params);
+      if (ret === RET_PARAM_NG && this.mayRetryWholeDegree(current, overrides)) {
+        const retry = await this.wholeDegreeRetry(current, params);
+        if (retry !== undefined) {
+          params = retry;
+          ret = await this.setControl(params);
+          retried = true;
+        }
+      }
 
-      if (response !== undefined) {
+      if (ret === 'OK') {
         this.log.debug(`Daikin - sendControl('${this._IP}'): '${JSON.stringify(params)}' : OK`);
       }
       else {
-        this.log.debug(`Daikin - sendControl('${this._IP}'): '${JSON.stringify(params)}' : Error: device rejected command`);
+        this.log.warn(`Daikin: ${this._IP}: the unit refused the command (ret=${ret || 'missing'}): ${JSON.stringify(params)}`);
       }
 
       await this.fetchDeviceStatus(true);
 
-      return response !== undefined;
+      if (ret === 'OK' && 'stemp' in overrides) {
+        this.learnSetpointStep(params, retried, overrides['stemp']);
+      }
+
+      return ret === 'OK';
 
     }
     catch(e) {
@@ -591,6 +637,69 @@ export class DaikinBRP069Device extends DaikinDevice {
     }
 
     return false;
+  }
+
+  // Sends set_control_info; returns its `ret` ('OK', 'PARAM NG', ...), or ''
+  // when the answer has none.
+  private async setControl(params: Record<string, string>): Promise<string> {
+    return (await this.getFields(RESOURCE_SET_CONTROL, params))?.['ret'] ?? '';
+  }
+
+  // Whether a PARAM NG may be blamed on the half degree: a setpoint-only
+  // change (nothing merged in) to a half degree inside the safe range, in a
+  // mode with a setpoint (dry reports stemp=M, fan stemp=--), on a unit not
+  // already known to take half degrees.
+  private mayRetryWholeDegree(current: Record<string, string>, overrides: Record<string, string>): boolean {
+
+    const target = parseFloat(overrides['stemp']);
+    const mode = this.climateModeByDeviceMode[current['mode']];
+
+    return this._setpointStep !== 'half'
+      && Object.keys(overrides).length === 1 && overrides['stemp'] !== undefined
+      && mode !== undefined && mode !== CLIMATE_MODE_DEHUMIDIFY && mode !== CLIMATE_MODE_FAN
+      && Number.isFinite(parseFloat(current['stemp']))
+      && target % 1 === 0.5
+      && target > WHOLE_DEGREE_RETRY_RANGE[0] && target < WHOLE_DEGREE_RETRY_RANGE[1];
+  }
+
+  // The refused command with the setpoint rounded half up (23.5 -> 24), or
+  // undefined when the unit changed meanwhile (another controller), since the
+  // retry would then undo that change.
+  private async wholeDegreeRetry(current: Record<string, string>, params: Record<string, string>): Promise<Record<string, string> | undefined> {
+
+    const fresh = await this.getResource(RESOURCE_CONTROL_INFO);
+
+    if (fresh === undefined || Object.keys(params).some((key) => current[key] !== undefined && fresh[key] !== current[key])) {
+      this.log.debug(`Daikin - sendControl('${this._IP}'): state changed after the refused setpoint ${params['stemp']}, not retrying`);
+      return undefined;
+    }
+
+    return { ...params, 'stemp': Math.round(parseFloat(params['stemp'])).toFixed(1) };
+  }
+
+  // Learns the setpoint step from an accepted setpoint change once the unit
+  // reads it back in the same mode — one with a setpoint: fan mode takes
+  // and ignores any stemp, which proves nothing.
+  private learnSetpointStep(params: Record<string, string>, retried: boolean, requested: string) {
+
+    const stemp = parseFloat(params['stemp']);
+    const mode = this.climateModeByDeviceMode[params['mode']];
+
+    if (mode === undefined || mode === CLIMATE_MODE_DEHUMIDIFY || mode === CLIMATE_MODE_FAN
+      || this.getValue(RESOURCE_CONTROL_INFO, 'mode') !== params['mode'] || this.getNumber(RESOURCE_CONTROL_INFO, 'stemp') !== stemp) {
+      return;
+    }
+
+    if (retried) {
+      if (this._setpointStep !== 'whole') {
+        this.log.info(`Daikin: ${this._IP}: the unit refused ${requested} °C and took ${params['stemp']} °C - `
+          + 'it only takes whole degrees, so setpoints are rounded from now on.');
+      }
+      this._setpointStep = 'whole';
+    }
+    else if (stemp % 1 === 0.5) {
+      this._setpointStep = 'half';
+    }
   }
 
   // Overlays the overrides on the current control state; settings not

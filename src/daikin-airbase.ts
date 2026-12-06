@@ -79,8 +79,8 @@ export class DaikinAirBaseDevice extends DaikinBRP069Device {
   }
 
   // Every AirBase endpoint lives under the skyfi/ prefix.
-  protected async getResource(path: string, params?: Record<string, string>): Promise<Record<string, string> | undefined> {
-    return super.getResource(`skyfi/${path}`, params);
+  protected resourcePath(path: string): string {
+    return `skyfi/${path}`;
   }
 
   public getDeviceType(): string {
