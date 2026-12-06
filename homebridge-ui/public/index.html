@@ -733,6 +733,16 @@
     return span;
   }
 
+  // The scan recognised an adapter generation without a local API
+  // (discover.js isCloudOnly). A hint only: the unit can still be added.
+  function cloudOnlyBadge(device) {
+    const span = badge('cloud only', 'badge-warning bg-warning text-dark');
+    span.title = `This adapter (firmware ${device.firmware || 'unknown'}) has no local control API — `
+      + 'it needs firmware 2.8.0 or later, which not every adapter can get. Until then only Daikin\'s cloud app '
+      + 'can control it; see "Cloud-only units" in the README.';
+    return span;
+  }
+
   // Builders for the edit form's option rows (title + description + switch)
   // so every per-device setting reads the same way and a future option is
   // just one more row.
@@ -1359,6 +1369,9 @@
         needsKey.addEventListener('click', () => startEditing(true));
         actions.appendChild(needsKey);
       }
+      if (info && info.cloudOnly) {
+        actions.appendChild(cloudOnlyBadge(info));
+      }
       if (!info && scanDone) {
         actions.appendChild(badge('no reply', 'badge-light bg-light text-dark'));
       }
@@ -1385,6 +1398,9 @@
       line.appendChild(deviceLabel(device, device.ip));
 
       const actions = actionsBox();
+      if (device.cloudOnly) {
+        actions.appendChild(cloudOnlyBadge(device));
+      }
       actions.appendChild(badge('found', 'badge-info bg-info'));
 
       const addButton = iconButton('add', 'btn-outline-success', 'Add to configuration');

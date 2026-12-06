@@ -17,13 +17,30 @@ const REPLY_WAIT_MS = 4000;
 const PROBE_SENDS = 3;
 const PROBE_INTERVAL_MS = 1200;
 
-// Same tolerant parser as the plugin's parseResponse.
+// Same tolerant parser as the plugin's parseFields.
 function parseBasicInfo(body) {
   const values = {};
   for (const match of body.matchAll(/(\w+)=([^=]*)(?:,|$)/g)) {
     values[match[1]] = match[2];
   }
   return values;
+}
+
+// Onecta-generation adapters (protocol=DGC) got their local API with
+// firmware 2.8.0; below that they answer this discovery but no local request
+// (cloud only — the rule pydaikin applies too). A secure adapter (en_secure=1)
+// has a local HTTPS API, so it is never counted.
+const LOCAL_API_FIRMWARE = [2, 8];
+
+function isCloudOnly(values) {
+  if (values['protocol'] !== 'DGC' || values['en_secure'] === '1') {
+    return false;
+  }
+  const [major, minor] = (values['ver'] || '').split('_').map((part) => parseInt(part, 10));
+  if (Number.isNaN(major) || Number.isNaN(minor)) {
+    return false;
+  }
+  return major < LOCAL_API_FIRMWARE[0] || (major === LOCAL_API_FIRMWARE[0] && minor < LOCAL_API_FIRMWARE[1]);
 }
 
 function decodeName(raw) {
@@ -128,6 +145,7 @@ async function discover(targets = broadcastTargets(), waitMs = REPLY_WAIT_MS) {
         // en_secure=1 marks a secure BRP072C-style adapter that will need
         // its 13-digit key configured.
         secure: values['en_secure'] === '1',
+        cloudOnly: isCloudOnly(values),
       });
     });
 
