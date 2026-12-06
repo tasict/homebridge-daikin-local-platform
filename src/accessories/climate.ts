@@ -525,7 +525,14 @@ export default class ClimateAccessory {
         this.platform.log.error(e);
     }
 
-    return this.accessory.context.device.getIndoorHumidity();
+    const value = this.accessory.context.device.getIndoorHumidity();
+    if (Number.isFinite(value)) {
+      return value;
+    }
+    // No reading this time; keep what HomeKit already has.
+    const cached = this.services['HumiditySensor']
+      .getCharacteristic(this.platform.Characteristic.CurrentRelativeHumidity).value;
+    return typeof cached === 'number' ? cached : 0;
 
 
   }
@@ -578,13 +585,16 @@ export default class ClimateAccessory {
       return State.INACTIVE;
     }
 
-    const currentTemperature = device.getIndoorTemperature() || 0;
-    const targetTemperature = device.getTargetTemperature() || 0;
+    const currentTemperature = device.getIndoorTemperature();
+    const targetTemperature = device.getTargetTemperature();
+    // Without either reading (no indoor sensor value, no Auto setpoint) the
+    // direction is unknown: idle, like the Matter accessory.
+    const known = Number.isFinite(currentTemperature) && Number.isFinite(targetTemperature);
 
     let state = State.IDLE;
-    if ((currentMode === CLIMATE_MODE_AUTO || currentMode === CLIMATE_MODE_HEATING) && currentTemperature < targetTemperature) {
+    if (known && (currentMode === CLIMATE_MODE_AUTO || currentMode === CLIMATE_MODE_HEATING) && currentTemperature < targetTemperature) {
       state = State.HEATING;
-    } else if ((currentMode === CLIMATE_MODE_AUTO || currentMode === CLIMATE_MODE_COOLING) && currentTemperature > targetTemperature) {
+    } else if (known && (currentMode === CLIMATE_MODE_AUTO || currentMode === CLIMATE_MODE_COOLING) && currentTemperature > targetTemperature) {
       state = State.COOLING;
     } else if (![CLIMATE_MODE_AUTO, CLIMATE_MODE_HEATING, CLIMATE_MODE_COOLING, CLIMATE_MODE_DEHUMIDIFY,
       CLIMATE_MODE_HUMIDIFY, CLIMATE_MODE_FAN].includes(currentMode)) {
@@ -605,9 +615,15 @@ export default class ClimateAccessory {
       : this.platform.Characteristic.HeatingThresholdTemperature;
     const props = this.services['Climate'].getCharacteristic(characteristic).props;
     let value = device.getTargetTemperatureWithMode(setpointMode);
-    if (device.getOperationMode() === CLIMATE_MODE_AUTO) {
-      value = device.getTargetTemperatureWithMode(CLIMATE_MODE_AUTO)
-        + (setpointMode === CLIMATE_MODE_COOLING ? AUTO_SETPOINT_OFFSET : -AUTO_SETPOINT_OFFSET);
+    const autoTarget = device.getOperationMode() === CLIMATE_MODE_AUTO
+      ? device.getTargetTemperatureWithMode(CLIMATE_MODE_AUTO) : NaN;
+    // A unit without an Auto setpoint of its own (no reading) keeps showing
+    // each mode's setpoint.
+    if (Number.isFinite(autoTarget)) {
+      value = autoTarget + (setpointMode === CLIMATE_MODE_COOLING ? AUTO_SETPOINT_OFFSET : -AUTO_SETPOINT_OFFSET);
+    }
+    if (!Number.isFinite(value)) {
+      value = props.minValue ?? 0;
     }
     return Math.min(Math.max(value, props.minValue ?? value), props.maxValue ?? value);
   }
@@ -686,7 +702,11 @@ export default class ClimateAccessory {
       : this.platform.Characteristic.Active.INACTIVE;
     
       this.services['Climate'].updateCharacteristic(this.platform.Characteristic.Active, active);
-      this.services['Climate'].updateCharacteristic(this.platform.Characteristic.CurrentTemperature, this.platform.roomTemperature(this.accessory.context.device));
+      // A missing reading keeps the last value rather than pushing NaN.
+      const roomTemperature = this.platform.roomTemperature(this.accessory.context.device);
+      if (Number.isFinite(roomTemperature)) {
+        this.services['Climate'].updateCharacteristic(this.platform.Characteristic.CurrentTemperature, roomTemperature);
+      }
   
       this.getCurrentHeaterCoolerState();
 
@@ -700,8 +720,9 @@ export default class ClimateAccessory {
         this.services['Climate'].updateCharacteristic(this.platform.Characteristic.CoolingThresholdTemperature, this.thresholdTemperature(CLIMATE_MODE_COOLING));
       }
   
-      if (this._supportsHumidity) {
-        this.services['HumiditySensor'].updateCharacteristic(this.platform.Characteristic.CurrentRelativeHumidity, this.accessory.context.device.getIndoorHumidity());
+      const humidity = this.accessory.context.device.getIndoorHumidity();
+      if (this._supportsHumidity && Number.isFinite(humidity)) {
+        this.services['HumiditySensor'].updateCharacteristic(this.platform.Characteristic.CurrentRelativeHumidity, humidity);
       }
 
       const outdoorTemp = this.accessory.context.device.getOutdoorTemperature();

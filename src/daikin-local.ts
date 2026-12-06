@@ -31,6 +31,9 @@ const CLIMATE_OPERATE_ON = '00';
 const CLIMATE_OPERATE_OFF = '01';
 const CLIMATE_OPERATE_SETTING = '02';
 
+// Resource every climate setting is read from and written to.
+const INDOOR_STATUS = '/dsiot/edge/adr_0100.dgc_status';
+
 // Target temperature lives under a mode-dependent `pn` key inside e_1002/e_3001.
 const TARGET_TEMP_PN_BY_MODE: Record<string, string> = {
   [CLIMATE_MODE_HEATING]: 'p_03',
@@ -81,9 +84,42 @@ function decodeStep(st: unknown): number {
   return (st & 0x0F) * Math.pow(10, exponent >= 8 ? exponent - 16 : exponent);
 }
 
+// Sensor readings are little-endian two's-complement integers of whatever
+// byte length the property has: indoor 'F7' = -9 (its metadata range is
+// F7..27), outdoor 'EEFF' = -18. NaN when the reading is missing or null.
+function decodeSignedLE(hex: unknown): number {
+  if (typeof hex !== 'string' || hex.length === 0 || hex.length % 2 !== 0 || !/^[0-9A-Fa-f]+$/.test(hex)) {
+    return NaN;
+  }
+  let value = 0;
+  for (let i = hex.length - 2; i >= 0; i -= 2) {
+    value = value * 256 + parseInt(hex.substring(i, i + 2), 16);
+  }
+  const range = Math.pow(2, hex.length * 4);
+  return value >= range / 2 ? value - range : value;
+}
+
+// Result code of a write: 2004 (changed) once applied, 4xxx (e.g. 4000) when
+// the unit refuses the value — both arrive as HTTP 200. Properties the unit
+// does not have are ignored and still answered with 2004.
+function writeResult(data: unknown, target: string): number | undefined {
+  const responses = data && typeof data === 'object' ? data['responses'] : undefined;
+  const reply = Array.isArray(responses) ? responses.find((entry) => entry && entry['fr'] === target) : undefined;
+  return typeof reply?.['rsc'] === 'number' ? reply['rsc'] : undefined;
+}
+
+// Only an explicit non-2xxx code is a refusal: a reply without one keeps
+// counting as success, as it did before the code was checked.
+function isRefused(rsc: number | undefined): boolean {
+  return rsc !== undefined && (rsc < 2000 || rsc >= 3000);
+}
+
 // Devices running the newer JSON protocol (`/dsiot/multireq`), i.e. firmware 2.8.0+
 // adapters — what pydaikin calls BRP084.
 export class DaikinDsiotDevice extends DaikinDevice {
+
+  // Warn once that a mode has no setpoint property (see setTargetTemperature).
+  private _missingSetpointLogged = false;
 
   public getProtocolName(): string {
     return 'dsiot';
@@ -146,13 +182,14 @@ export class DaikinDsiotDevice extends DaikinDevice {
 
 
     this.log.debug(`Daikin - setShowSSID(${bShow}): Name: ${this.getDeviceName()}`);
-    const command = {"requests":[{"op":3,"to":"/dsiot/edge.adp_d","pc":{"pn":"adp_d","pch":[{"pn":"disp_ssid","pv": bShow ? 0 :1 }]}}]};
+    const target = '/dsiot/edge.adp_d';
+    const command = {"requests":[{"op":3,"to":target,"pc":{"pn":"adp_d","pch":[{"pn":"disp_ssid","pv": bShow ? 0 :1 }]}}]};
 
     try{
 
       const response = await this.post(JSON.stringify(command));
 
-      return response.status === 200;
+      return response.status === 200 && !isRefused(writeResult(response.data, target));
 
     }catch(e) {
       this.log.debug(`Daikin - setShowSSID('${this._IP}'): Error: '${e}'`);
@@ -190,8 +227,10 @@ export class DaikinDsiotDevice extends DaikinDevice {
     return this.extractValue(this._Response, '/dsiot/edge/adr_0100.dgc_status', 'e_1002/e_A002/p_01') === '01';
   }
 
+  // Whole degrees, signed (rooms below 0 °C read e.g. 'F7'); NaN when the
+  // unit reports no reading.
   public getIndoorTemperature(): number {
-    return parseInt(this.extractValue(this._Response, '/dsiot/edge/adr_0100.dgc_status', 'e_1002/e_A00B/p_01'), 16);
+    return decodeSignedLE(this.extractValue(this._Response, INDOOR_STATUS, 'e_1002/e_A00B/p_01'));
   }
 
   public getIndoorHumidity(): number {
@@ -201,17 +240,7 @@ export class DaikinDsiotDevice extends DaikinDevice {
   // Outdoor temperature lives on the outdoor unit at adr_0200, encoded as
   // little-endian signed int16 of (temperature * 2). Returns NaN if absent.
   public getOutdoorTemperature(): number {
-    const raw = this.extractValue(this._Response, '/dsiot/edge/adr_0200.dgc_status', 'e_1003/e_A00D/p_01');
-    if (typeof raw !== 'string' || raw.length !== 4) {
-      return NaN;
-    }
-    const lo = parseInt(raw.substring(0, 2), 16);
-    const hi = parseInt(raw.substring(2, 4), 16);
-    let val = (hi << 8) | lo;
-    if (val & 0x8000) {
-      val -= 0x10000;
-    }
-    return val / 2;
+    return decodeSignedLE(this.extractValue(this._Response, '/dsiot/edge/adr_0200.dgc_status', 'e_1003/e_A00D/p_01')) / 2;
   }
 
   //0000:fan 0100:heating 0200:cooling 0300:auto 0500:dehumidify
@@ -499,7 +528,18 @@ export class DaikinDsiotDevice extends DaikinDevice {
       return false;
     }
 
-    const pv = (temperature * 2).toString(16);
+    // Some units have no setpoint of their own in Auto (no p_1D, e.g. the
+    // Urusara X). Writing it anyway would be acknowledged and ignored.
+    if(this.extractObject(this._Response, INDOOR_STATUS, 'e_1002/e_3001/' + pn) === undefined) {
+      if(!this._missingSetpointLogged) {
+        this._missingSetpointLogged = true;
+        this.log.warn(`Daikin: ${this._IP}: the unit has no ${this.getOperationModeName()} setpoint (${pn}), so its target temperature cannot be set in this mode.`);
+      }
+      return false;
+    }
+
+    // Half-degree steps as a whole hex byte ('2D' = 22.5 °C).
+    const pv = Math.round(temperature * 2).toString(16).padStart(2, '0');
 
     const command = [{"pn": "e_3003", "pch": [{"pn": "p_2D", "pv": CLIMATE_OPERATE_SETTING}]}, {"pn": "e_3001","pch": [{"pn": pn, "pv": pv}]}];
 
@@ -530,54 +570,37 @@ export class DaikinDsiotDevice extends DaikinDevice {
     return element ? element['pv'] : undefined;
   }
 
+  // The leaf node (`pv`, plus `md` when queried) at a `/`-separated `pn` path
+  // below the response for `fr`. Each segment must match at its own level: a
+  // missing node (not every unit has every property) ends the walk rather
+  // than matching the next segment one level up. Nodes without a `pn` or
+  // `pch`, which some firmwares send, are skipped.
   public extractObject(responsesData: object, fr: string, path: string): object | undefined {
 
-    try {
+    const responses = responsesData ? responsesData['responses'] : undefined;
 
-      if(responsesData === undefined || responsesData.hasOwnProperty('responses') === false) {
-        this.log.debug('Daikin - extractObject(): Error: No responses object found');
-        return undefined;
-      }
-
-
-
-      let currentObject = responsesData['responses'];
-
-      for(const response of currentObject) {
-        if (response['fr'] === fr) {
-          currentObject = response['pc']['pch'];
-        }
-      }
-
-      const pathKeys = path.split('/');
-
-      for (const key of pathKeys) {
-        try{
-
-          for(const currentObjectElement of currentObject) {
-            if (currentObjectElement['pn'] === key && currentObjectElement.hasOwnProperty('pch')) {
-              currentObject = currentObjectElement['pch'];
-              break;
-            }
-            else if (currentObjectElement['pn'] === key && currentObjectElement.hasOwnProperty('pv')) {
-              return currentObjectElement;
-            }
-
-          }
-
-
-        } catch (e) {
-          this.log.debug('Daikin - extractValue(): Error:' + e);
-        }
-
-
-
-      }
-    }
-    catch (e) {
-      this.log.debug('Daikin - extractValue(): Error:' + e);
+    if(!Array.isArray(responses)) {
+      this.log.debug('Daikin - extractObject(): Error: No responses object found');
+      return undefined;
     }
 
+    let level = responses.find((response) => response && response['fr'] === fr)?.['pc']?.['pch'];
+    const keys = path.split('/');
+
+    for(let i = 0; i < keys.length && Array.isArray(level); i++) {
+
+      const element = level.find((child) => child && child['pn'] === keys[i]);
+
+      if(element === undefined) {
+        break;
+      }
+
+      if(i === keys.length - 1) {
+        return 'pv' in element ? element : undefined;
+      }
+
+      level = element['pch'];
+    }
 
     this.log.debug('Daikin - extractValue(): Error: No value found for path:' + path);
 
@@ -611,23 +634,27 @@ export class DaikinDsiotDevice extends DaikinDevice {
 
   protected async sendCommand(command: object): Promise<boolean> {
 
-    const param = {"requests": [{"op": 3,"to": "/dsiot/edge/adr_0100.dgc_status","pc": {"pn": "dgc_status","pch": [{"pn": "e_1002","pch": command}]}}]};
+    const param = {"requests": [{"op": 3,"to": INDOOR_STATUS,"pc": {"pn": "dgc_status","pch": [{"pn": "e_1002","pch": command}]}}]};
 
     try{
 
       const response = await this.post(JSON.stringify(param));
+      const rsc = writeResult(response.data, INDOOR_STATUS);
+      const refused = isRefused(rsc);
 
-
-      if(response.status === 200) {
-        this.log.debug(`Daikin - sendCommand('${this._IP}'):  '${JSON.stringify(param)} ' : Response: '${JSON.stringify(response.data)}'`);
-      }
-      else{
+      if(response.status !== 200) {
         this.log.debug(`Daikin - sendCommand('${this._IP}'): '${JSON.stringify(param)} ' : Error: Invalid response status code: '${response.status}'`);
+      }
+      else if(refused) {
+        this.log.warn(`Daikin: ${this._IP}: the unit refused the command (rsc ${rsc}): ${JSON.stringify(command)}`);
+      }
+      else {
+        this.log.debug(`Daikin - sendCommand('${this._IP}'):  '${JSON.stringify(param)} ' : Response: '${JSON.stringify(response.data)}'`);
       }
 
       await this.fetchDeviceStatus(true);
 
-      return response.status === 200;
+      return response.status === 200 && !refused;
 
     }
     catch(e) {

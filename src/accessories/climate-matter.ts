@@ -356,10 +356,12 @@ export default class ClimateMatterAccessory {
     // the idle setpoint gives way to keep the dead band.
     let cool = clamp(device.getTargetTemperatureWithMode(CLIMATE_MODE_COOLING) || this.coolRange[0], this.coolRange);
     let heat = clamp(device.getTargetTemperatureWithMode(CLIMATE_MODE_HEATING) || this.heatRange[0], this.heatRange);
-    if (mode === CLIMATE_MODE_AUTO) {
-      const target = device.getTargetTemperatureWithMode(CLIMATE_MODE_AUTO);
-      cool = clamp(target + AUTO_SETPOINT_OFFSET, this.coolRange);
-      heat = clamp(target - AUTO_SETPOINT_OFFSET, this.heatRange);
+    // A unit without an Auto setpoint of its own (no reading) keeps showing
+    // each mode's setpoint, like the HomeKit thresholds.
+    const autoTarget = mode === CLIMATE_MODE_AUTO ? device.getTargetTemperatureWithMode(CLIMATE_MODE_AUTO) : NaN;
+    if (Number.isFinite(autoTarget)) {
+      cool = clamp(autoTarget + AUTO_SETPOINT_OFFSET, this.coolRange);
+      heat = clamp(autoTarget - AUTO_SETPOINT_OFFSET, this.heatRange);
     }
     if (cool - heat < DEADBAND) {
       if (mode === CLIMATE_MODE_HEATING) {
