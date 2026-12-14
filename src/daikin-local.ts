@@ -596,10 +596,11 @@ export class DaikinDsiotDevice extends DaikinDevice {
 
   public async setPowerStatus(power: boolean): Promise<boolean> {
 
-    // p_2D is the operation-type flag. Sending SETTING ('02') makes the unit treat the
-    // stop as a mere config change, so it skips the post-stop 内部クリーン (mould-proof) dry
-    // cycle. Sending the genuine OFF ('01') makes it a normal user stop, which triggers the
-    // dry cycle when the unit's auto-internal-clean setting is enabled — matching the remote.
+    // p_2D is the operation-type flag the official app sends with every write: '00' power
+    // on, '01' power off, '02' a setting change. A network stop does not start the post-stop
+    // mould-proof dry cycle, which the IR remote's stop does (tried p_2D '01' and '04', and
+    // toggling e_3003/p_4D, labelled "Mold proof" by another project, after the stop; the
+    // cycle shows as indoor fan speed e_2028/p_03 while the power is off).
     const operate = power ? CLIMATE_OPERATE_ON : CLIMATE_OPERATE_OFF;
     const command = [{"pn": "e_3003", "pch": [{"pn": "p_2D", "pv": operate }]}, {"pn": "e_A002","pch": [{"pn": "p_01", "pv": power ? '01':'00'}]}];
     return await this.sendCommand(command);
