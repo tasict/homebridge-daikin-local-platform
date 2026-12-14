@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.3.2 (2026-12-14)
+
+- Fixed: a command from the Home app or Siri, such as switching a unit off, could take long enough that Siri said the accessory did not respond and Homebridge logged that the plugin was *slow to respond* or *didn't respond at all* ([#23](https://github.com/tasict/homebridge-daikin-local-platform/issues/23)). Units on the newer adapters (firmware 2.8.0 and later) now answer as soon as they have accepted a command; the plugin no longer also waits for their state to be read back first, and reads it in the background instead. A unit's adapter answers most requests in well under a second but now and then takes several seconds, and a command used to wait for two such answers.
+- If a unit on any adapter has not answered a command from the Home app within 2.5 seconds, the Home app now shows the command as done instead of reporting the unit as not responding. Should the unit then refuse the command or not answer at all, the plugin logs it and the Home app goes back to the unit's actual state (for a unit that cannot be reached, after up to 20 seconds). Over Matter, commands still wait for the unit's answer.
+
+If this plugin is useful to you, please consider giving it a star on [GitHub](https://github.com/tasict/homebridge-daikin-local-platform). It helps other Daikin owners find it, and it keeps me motivated to keep improving it. Thank you!
+
 ## 2.3.1 (2026-12-06)
 
 - The plugin settings now open with each unit's name, MAC address and firmware right away, instead of only its IP address until the network scan answers a few seconds later. The scan results are saved on the Homebridge host and shown while the new scan runs, which then updates them; a unit that does not reply keeps its saved details next to its *no reply* badge.
