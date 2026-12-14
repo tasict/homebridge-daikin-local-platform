@@ -11,6 +11,12 @@ export const REQUEST_TIMEOUT_MS = 20 * 1000;
 
 export const DEVICE_STATUS_REFRESH_INTERVAL = 30 * 1000;
 
+// How long a HomeKit command waits for the unit's answer before HomeKit is
+// told it is done (ClimateAccessory.withDeadline). HomeKit reports the
+// accessory as not responding after 9 s, and Homebridge logs a write as slow
+// after 3 s, while a busy adapter can take longer (issue #23).
+export const COMMAND_REPLY_DEADLINE_MS = 2500;
+
 // The energy history is a separate, much larger request (the whole /dsiot/edge
 // tree), so it is polled on its own slow cadence instead of every status refresh.
 export const ENERGY_REFRESH_INTERVAL_MS = 15 * 60 * 1000;

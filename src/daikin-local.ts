@@ -165,12 +165,40 @@ function isRefused(rsc: number | undefined): boolean {
   return rsc !== undefined && (rsc < 2000 || rsc >= 3000);
 }
 
+// Copies the values of a write (a pch tree like the status it targets) onto
+// the matching nodes of a status tree. Properties the tree does not have are
+// skipped: the unit ignores those too.
+function applyPch(level: unknown, pch: object[]) {
+  if(!Array.isArray(level)) {
+    return;
+  }
+  for(const item of pch) {
+    const node = level.find((child) => child && child['pn'] === item['pn']);
+    if(!node) {
+      continue;
+    }
+    if(Array.isArray(item['pch'])) {
+      applyPch(node['pch'], item['pch']);
+    }
+    else if('pv' in item && 'pv' in node) {
+      node['pv'] = item['pv'];
+    }
+  }
+}
+
 // Devices running the newer JSON protocol (`/dsiot/multireq`), i.e. firmware 2.8.0+
 // adapters — what pydaikin calls BRP084.
 export class DaikinDsiotDevice extends DaikinDevice {
 
   // Warn once that a mode has no setpoint property (see setTargetTemperature).
   private _missingSetpointLogged = false;
+  // Counts the writes applied to the cached status (applyWrites), so that a
+  // status reply requested before one of them cannot overwrite it (_doQuery).
+  private _writeSeq = 0;
+  // The status read that follows writes (refreshAfterWrite): whether one is
+  // running, and whether a write arrived while it did.
+  private _refreshRunning = false;
+  private _refreshAgain = false;
 
   public getProtocolName(): string {
     return 'dsiot';
@@ -209,11 +237,19 @@ export class DaikinDsiotDevice extends DaikinDevice {
 
     try{
 
+      const writeSeq = this._writeSeq;
       const response = await this.post(COMMAND_QUERY_WITH_MD);
 
       this._lastUpdateTimestamp = Date.now();
 
       if(response.status === 200) {
+        // A write acknowledged while this read was under way may be missing
+        // from its reply: keep the cached status, which has it applied. The
+        // read that follows the write brings the rest.
+        if(writeSeq !== this._writeSeq) {
+          this.log.debug(`Daikin - queryDevice('${this._IP}'): Skipping a reply requested before the last write`);
+          return this._Response;
+        }
         //this.log.debug(`Daikin - queryDevice('${this._IP}'): Response: '${JSON.stringify(response.data)}'`);
         this._Response = response.data;
         return response.data;
@@ -759,7 +795,13 @@ export class DaikinDsiotDevice extends DaikinDevice {
         this.log.debug(`Daikin - sendCommand('${this._IP}'):  '${JSON.stringify(param)} ' : Response: '${JSON.stringify(response.data)}'`);
       }
 
-      await this.fetchDeviceStatus(true);
+      // The command answers once the unit has acknowledged it, without
+      // waiting for the status read that follows (issue #23): that is a
+      // second round trip to an adapter that may be slow just then.
+      if(response.status === 200) {
+        this.applyWrites(writes.filter((write) => !refusals.some((refusal) => refusal.write === write)));
+      }
+      this.refreshAfterWrite();
 
       return response.status === 200 && refusals.length === 0;
 
@@ -771,6 +813,48 @@ export class DaikinDsiotDevice extends DaikinDevice {
     return false;
 
 
+  }
+
+  // Puts acknowledged values into the cached status, so the getters, and the
+  // next command (e.g. a setpoint for the mode just set), see them before the
+  // status read that follows the write comes back.
+  private applyWrites(writes: StatusWrite[]) {
+    if(writes.length === 0) {
+      return;
+    }
+    const responses = this._Response ? this._Response['responses'] : undefined;
+    for(const write of writes) {
+      const status = Array.isArray(responses) ? responses.find((entry) => entry && entry['fr'] === write.fr) : undefined;
+      const root = status?.['pc']?.['pch'];
+      const element = Array.isArray(root) ? root.find((child) => child && child['pn'] === STATUS_ROOT[write.fr]) : undefined;
+      applyPch(element?.['pch'], write.pch);
+    }
+    this._writeSeq++;
+  }
+
+  // Reads the status after writes, in the background; the reply reaches
+  // the accessories through the status callbacks. Writes arriving while a
+  // read runs get one more read, not one each.
+  private refreshAfterWrite() {
+    if(this._refreshRunning) {
+      this._refreshAgain = true;
+      return;
+    }
+    this._refreshRunning = true;
+    void (async () => {
+      try {
+        do {
+          this._refreshAgain = false;
+          await this.fetchDeviceStatus(true);
+        } while(this._refreshAgain);
+      }
+      catch(e) {
+        this.log.debug(`Daikin - refreshAfterWrite('${this._IP}'): Error: '${e}'`);
+      }
+      finally {
+        this._refreshRunning = false;
+      }
+    })();
   }
 
 }

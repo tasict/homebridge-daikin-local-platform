@@ -1,6 +1,6 @@
 import { Service, PlatformAccessory, CharacteristicValue, CharacteristicSetCallback, CharacteristicGetCallback, CharacteristicEventTypes } from 'homebridge';
 import DaikinPlatform from '../platform';
-import { AUTO_SETPOINT_OFFSET, DEVICE_STATUS_REFRESH_INTERVAL } from '../const';
+import { AUTO_SETPOINT_OFFSET, COMMAND_REPLY_DEADLINE_MS, DEVICE_STATUS_REFRESH_INTERVAL } from '../const';
 import { DaikinAccessoryContext} from '../types';
 import {
   CLIMATE_MODE_AUTO,
@@ -77,7 +77,7 @@ export default class ClimateAccessory {
 
     this.services['Climate']
       .getCharacteristic(this.platform.Characteristic.Active)
-      .onSet(this.setClimateActive.bind(this))
+      .onSet(this.withDeadline(this.setClimateActive.bind(this)))
       .onGet(this.getClimateActive.bind(this));
 
     this.services['Climate']
@@ -137,7 +137,7 @@ export default class ClimateAccessory {
       .setProps({
         validValues: validTargetStates,
       })
-      .onSet(this.setTargetHeaterCoolerState.bind(this));
+      .onSet(this.withDeadline(this.setTargetHeaterCoolerState.bind(this)));
 
     // Cooling Threshold Temperature (optional)
     if (this._supportsCool) {
@@ -148,7 +148,7 @@ export default class ClimateAccessory {
           maxValue: accessory.context.device?.getCoolingThresholdTemperatureRange()[1] || 30,
           minStep: 0.5,
         })
-        .onSet(this.setCoolingThresholdTemperature.bind(this))
+        .onSet(this.withDeadline(this.setCoolingThresholdTemperature.bind(this)))
         .onGet(this.getCoolingThresholdTemperature.bind(this));
     } else if (this.services['Climate'].testCharacteristic(this.platform.Characteristic.CoolingThresholdTemperature)) {
       // Drop the characteristic left on an accessory cached before capability detection.
@@ -165,7 +165,7 @@ export default class ClimateAccessory {
           maxValue: accessory.context.device?.getHeatingThresholdTemperatureRange()[1] || 30,
           minStep: 0.5,
         })
-        .onSet(this.setHeatingThresholdTemperature.bind(this))
+        .onSet(this.withDeadline(this.setHeatingThresholdTemperature.bind(this)))
         .onGet(this.getHeatingThresholdTemperature.bind(this));
     } else if (this.services['Climate'].testCharacteristic(this.platform.Characteristic.HeatingThresholdTemperature)) {
       // Drop the characteristic left on an accessory cached before capability detection.
@@ -181,7 +181,7 @@ export default class ClimateAccessory {
 
       this.services['Fan'].getCharacteristic(this.platform.Characteristic.On)
       .onGet(this.getFanStatus.bind(this))
-      .onSet(this.setFanStatus.bind(this));
+      .onSet(this.withDeadline(this.setFanStatus.bind(this)));
 
       this.services['Fan'].getCharacteristic(this.platform.Characteristic.RotationSpeed)
       .setProps({
@@ -192,7 +192,7 @@ export default class ClimateAccessory {
         validValues: [0, 1, 2, 3, 4, 5, 6]
       })
       .onGet(this.getRotationSpeed.bind(this))
-      .onSet(this.setRotationSpeed.bind(this));
+      .onSet(this.withDeadline(this.setRotationSpeed.bind(this)));
     } else {
       const staleFan = this.accessory.getService(this.platform.Service.Fan);
       if (staleFan) {
@@ -213,7 +213,7 @@ export default class ClimateAccessory {
       this.services['Climate']
         .getCharacteristic(this.platform.Characteristic.SwingMode)
         .onGet(this.getSwingMode.bind(this))
-        .onSet(this.setSwingMode.bind(this));
+        .onSet(this.withDeadline(this.setSwingMode.bind(this)));
     } else if (this.services['Climate'].testCharacteristic(this.platform.Characteristic.SwingMode)) {
       // Drop the characteristic left on an accessory cached before capability detection.
       this.services['Climate'].removeCharacteristic(
@@ -247,7 +247,7 @@ export default class ClimateAccessory {
         this.services[swingSwitch.key] = service;
         this.services[swingSwitch.key].getCharacteristic(this.platform.Characteristic.On)
           .onGet(swingSwitch.onGet)
-          .onSet(swingSwitch.onSet);
+          .onSet(this.withDeadline(swingSwitch.onSet));
       } else {
         // Drop the service when the option is switched off or the axis is
         // not supported (stale cached accessory).
@@ -362,9 +362,9 @@ export default class ClimateAccessory {
         this.applyDefaultServiceName(service, feature, !restored);
         service.getCharacteristic(this.platform.Characteristic.On)
           .onGet(() => this.accessory.context.device.getFeature(feature))
-          .onSet(async (value) => {
+          .onSet(this.withDeadline(async (value) => {
             this.assertCommand(await this.accessory.context.device.setFeature(feature, value === true));
-          });
+          }));
         this._featureServices.push({ feature, service });
       } else if (restored) {
         this.accessory.removeService(restored);
@@ -385,16 +385,16 @@ export default class ClimateAccessory {
       }
       service.getCharacteristic(this.platform.Characteristic.On)
         .onGet(() => this.accessory.context.device.isDemandControlOn())
-        .onSet(async (value) => {
+        .onSet(this.withDeadline(async (value) => {
           const unit = this.accessory.context.device;
           if ((value === true) !== unit.isDemandControlOn()) {
             this.assertCommand(await unit.setDemandControl(value === true, this._demandLimit));
           }
-        });
+        }));
       service.getCharacteristic(this.platform.Characteristic.Brightness)
         .setProps({ minValue: 0, maxValue: 100, minStep: 5 })
         .onGet(() => this.demandLimitShown())
-        .onSet(async (value) => {
+        .onSet(this.withDeadline(async (value) => {
           const unit = this.accessory.context.device;
           const limit = Number(value);
           if (limit > 0) {
@@ -403,7 +403,7 @@ export default class ClimateAccessory {
           if (limit > 0 && (!unit.isDemandControlOn() || unit.getDemandLimit() !== limit)) {
             this.assertCommand(await unit.setDemandControl(true, limit));
           }
-        });
+        }));
       this.services['PowerLimit'] = service;
     } else if (restoredLimit) {
       this.accessory.removeService(restoredLimit);
@@ -459,9 +459,9 @@ export default class ClimateAccessory {
       }
       service.getCharacteristic(this.platform.Characteristic.On)
         .onGet(() => this.accessory.context.device.getZones()[index]?.on ?? false)
-        .onSet(async (value) => {
+        .onSet(this.withDeadline(async (value) => {
           this.assertCommand(await this.accessory.context.device.setZone(index, value === true));
-        });
+        }));
       this._zoneServices.push({ index, service });
     }
   }
@@ -538,6 +538,38 @@ export default class ClimateAccessory {
       throw new this.platform.api.hap.HapStatusError(
         this.platform.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE);
     }
+  }
+
+  // Every onSet handler goes through this. HomeKit reports the accessory as
+  // not responding when a write takes 9 s, which a busy adapter can cause
+  // (issue #23). The handler's outcome, failure included, is HomeKit's
+  // answer when it arrives within COMMAND_REPLY_DEADLINE_MS; past that,
+  // HomeKit is told the command is done while it carries on, and a failure
+  // that follows is logged and the unit's actual state shown again.
+  private withDeadline(handler: (value: CharacteristicValue) => Promise<void>) {
+    return async (value: CharacteristicValue): Promise<void> => {
+      const command = handler(value);
+      let timer: NodeJS.Timeout | undefined;
+      const late = new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(true), COMMAND_REPLY_DEADLINE_MS);
+      });
+
+      try {
+        if (!await Promise.race([command.then(() => false), late])) {
+          return;
+        }
+      } finally {
+        clearTimeout(timer);
+      }
+
+      this.platform.log.debug(`Accessory: '${this.accessory.displayName}' has not answered a command `
+        + `within ${COMMAND_REPLY_DEADLINE_MS} ms; telling HomeKit it is done.`);
+      command.catch(() => {
+        this.platform.log.warn(`Accessory: '${this.accessory.displayName}': a command HomeKit was told is done `
+          + 'failed after all; showing the unit\'s actual state again.');
+        this.updateDeviceStatus(this.accessory.context.device);
+      });
+    };
   }
 
   async setClimateActive(value: CharacteristicValue) {
